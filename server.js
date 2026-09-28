@@ -248,6 +248,22 @@ async function handleApi(request, response, url) {
       ]);
       return send(response, 200, { totals: totals.rows[0], byHour: byHour.rows, byUser: byUser.rows, byDoor: byDoor.rows, bySource: bySource.rows, recent: recentEvents.rows });
     }
+    if (request.method === 'POST' && url.pathname === '/api/auth/change-password') {
+      const account = await requireAccount(request, response);
+      if (!account) return;
+      const { currentPassword, newPassword } = await readBody(request);
+      if (!currentPassword || !newPassword || newPassword.length < 6) {
+        return send(response, 400, { error: 'Informe a senha atual e uma nova senha com pelo menos 6 caracteres.' });
+      }
+      const result = await pool.query('select password_hash from accounts where id = $1', [account.id]);
+      const stored = result.rows[0]?.password_hash;
+      if (!stored || !passwordMatches(currentPassword, stored)) {
+        return send(response, 401, { error: 'Senha atual incorreta.' });
+      }
+      await pool.query('update accounts set password_hash = $1 where id = $2', [hashPassword(newPassword), account.id]);
+      await logAction(account.id, 'change_password');
+      return send(response, 200, { ok: true });
+    }
     return send(response, 404, { error: 'Rota não encontrada.' });
   } catch (error) {
     const message = error.code === '23505' ? 'Este registro já existe.' : 'Não foi possível concluir a operação.';

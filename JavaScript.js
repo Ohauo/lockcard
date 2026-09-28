@@ -10,14 +10,178 @@ document.addEventListener('DOMContentLoaded', () => {
   configurarAcoesDeTabela();
   configurarPortas();
   configurarEdicaoModal();
+  configurarConta();
   document.getElementById('exportarRelatorio')?.addEventListener('click', exportarRelatorio);
 });
 
-async function api(url, options = {}) {
-  const response = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Não foi possível concluir a operação.');
-  return data;
+function atualizarNomeUsuario() {
+  const accountNameLabel = document.getElementById('accountNameLabel');
+  if (accountNameLabel) {
+    accountNameLabel.textContent = currentAccount?.name || 'Admin';
+  }
+}
+
+function configurarConta() {
+  const accountNameLabel = document.getElementById('accountNameLabel');
+  const btnLogout = document.getElementById('btnLogout');
+  const btnChangePassword = document.getElementById('btnChangePassword');
+  const btnAccountProfile = document.getElementById('btnAccountProfile');
+  const btnAbrirTrocaSenha = document.getElementById('btnAbrirTrocaSenha');
+  const contaNome = document.getElementById('contaNome');
+  const contaEmail = document.getElementById('contaEmail');
+  const formSenha = document.getElementById('formSenha');
+  const senhaErro = document.getElementById('senhaErro');
+
+  const atualizarNomeConta = () => {
+    const nome = currentAccount?.name || 'Admin';
+    if (accountNameLabel) accountNameLabel.textContent = nome;
+    if (contaNome) contaNome.value = nome;
+    if (contaEmail) contaEmail.value = currentAccount?.email || '';
+  };
+
+  btnAccountProfile?.addEventListener('click', () => {
+    atualizarNomeConta();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalConta')).show();
+  });
+
+  btnChangePassword?.addEventListener('click', () => {
+    senhaErro.textContent = '';
+    formSenha.reset();
+    const modalConta = bootstrap.Modal.getOrCreateInstance(document.getElementById('modalConta'));
+    const modalSenha = bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSenha'));
+    modalConta.hide();
+    modalSenha.show();
+  });
+
+  btnAbrirTrocaSenha?.addEventListener('click', () => {
+    senhaErro.textContent = '';
+    formSenha.reset();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalConta')).hide();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSenha')).show();
+  });
+
+  formSenha?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const senhaAtual = document.getElementById('senhaAtual').value;
+    const novaSenha = document.getElementById('novaSenha').value;
+    const confirmarSenha = document.getElementById('confirmarSenha').value;
+
+    senhaErro.textContent = '';
+
+    if (!senhaAtual || !novaSenha || !confirmarSenha) {
+      senhaErro.textContent = 'Preencha todos os campos da senha.';
+      return;
+    }
+
+    if (novaSenha.length < 6) {
+      senhaErro.textContent = 'A nova senha deve ter pelo menos 6 caracteres.';
+      return;
+    }
+
+    if (novaSenha !== confirmarSenha) {
+      senhaErro.textContent = 'A confirmação da senha não confere.';
+      return;
+    }
+
+    try {
+      await api('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword: senhaAtual, newPassword: novaSenha })
+      });
+      formSenha.reset();
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSenha')).hide();
+      alert('Senha alterada com sucesso!');
+    } catch (error) {
+      senhaErro.textContent = error.message;
+    }
+  });
+
+  btnLogout?.addEventListener('click', async () => {
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+      currentAccount = null;
+      atualizarNomeUsuario();
+      document.getElementById('authScreen').hidden = false;
+      document.getElementById('appHeader').hidden = true;
+      document.getElementById('appMain').hidden = true;
+      document.getElementById('loginForm').reset();
+      document.getElementById('registerForm').reset();
+      if (refreshTimer) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
+      if (window.bootstrap) {
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('modalConta')).hide();
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSenha')).hide();
+      }
+    } catch (error) {
+      console.error(error);
+    }
+  });
+
+  atualizarNomeConta();
+}
+
+function showApp(account) {
+  currentAccount = account;
+  const authScreen = document.getElementById('authScreen');
+  const appHeader = document.getElementById('appHeader');
+  const appMain = document.getElementById('appMain');
+  const accountNameLabel = document.getElementById('accountNameLabel');
+  if (accountNameLabel) accountNameLabel.textContent = account.name;
+  authScreen.hidden = true;
+  appHeader.hidden = false;
+  appMain.hidden = false;
+  atualizarAplicacao();
+  if (!refreshTimer) refreshTimer = setInterval(atualizarAplicacao, 3000);
+}
+
+function configurarAutenticacao() {
+  const authScreen = document.getElementById('authScreen');
+  const appHeader = document.getElementById('appHeader');
+  const appMain = document.getElementById('appMain');
+  const loginForm = document.getElementById('loginForm');
+  const registerForm = document.getElementById('registerForm');
+  const toggle = document.getElementById('toggleAuth');
+
+  if (!loginForm || !registerForm || !toggle) return;
+
+  api('/api/auth/me').then(result => {
+    if (result.account) showApp(result.account);
+  }).catch(() => {});
+
+  toggle.addEventListener('click', () => {
+    const registering = registerForm.hidden;
+    loginForm.hidden = registering;
+    registerForm.hidden = !registering;
+    toggle.textContent = registering ? 'Já tenho uma conta' : 'Ainda não tenho uma conta';
+  });
+  loginForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      const account = await api('/api/auth/login', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(loginForm))) });
+      showApp(account);
+    } catch (error) {
+      document.getElementById('loginError').textContent = error.message;
+    }
+  });
+  registerForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      const account = await api('/api/auth/register', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(registerForm))) });
+      showApp(account);
+    } catch (error) {
+      document.getElementById('registerError').textContent = error.message;
+    }
+  });
+}
+
+function api(url, options = {}) {
+  return fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options })
+    .then(response => response.json().then(data => {
+      if (!response.ok) throw new Error(data.error || 'Não foi possível concluir a operação.');
+      return data;
+    }));
 }
 
 async function carregarDados() {
@@ -83,52 +247,6 @@ function renderizarAcessos(accesses) {
 
 function formatarData(value) { return new Date(value).toLocaleString('pt-BR'); }
 function formatarHora(value) { return new Date(value).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
-
-function configurarAutenticacao() {
-  const authScreen = document.getElementById('authScreen');
-  const appHeader = document.getElementById('appHeader');
-  const appMain = document.getElementById('appMain');
-  const loginForm = document.getElementById('loginForm');
-  const registerForm = document.getElementById('registerForm');
-  const toggle = document.getElementById('toggleAuth');
-  const showApp = account => {
-    currentAccount = account;
-    authScreen.hidden = true;
-    appHeader.hidden = false;
-    appMain.hidden = false;
-    const admin = document.querySelector('.lockcard-header .btn-outline-light');
-    if (admin && account) admin.innerHTML = `<i class="bi bi-person-circle"></i> ${escapeHtml(account.name)}`;
-    atualizarAplicacao();
-    if (!refreshTimer) refreshTimer = setInterval(atualizarAplicacao, 3000);
-  };
-  api('/api/auth/me').then(result => {
-    if (result.account) showApp(result.account);
-  }).catch(() => {});
-  toggle.addEventListener('click', () => {
-    const registering = registerForm.hidden;
-    loginForm.hidden = registering;
-    registerForm.hidden = !registering;
-    toggle.textContent = registering ? 'Já tenho uma conta' : 'Ainda não tenho uma conta';
-  });
-  loginForm.addEventListener('submit', async event => {
-    event.preventDefault();
-    try {
-      const account = await api('/api/auth/login', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(loginForm))) });
-      showApp(account);
-    } catch (error) {
-      document.getElementById('loginError').textContent = error.message;
-    }
-  });
-  registerForm.addEventListener('submit', async event => {
-    event.preventDefault();
-    try {
-      const account = await api('/api/auth/register', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(registerForm))) });
-      showApp(account);
-    } catch (error) {
-      document.getElementById('registerError').textContent = error.message;
-    }
-  });
-}
 
 function configurarNavegacao() {
   const navLinks = document.querySelectorAll('.sidebar .nav-link');

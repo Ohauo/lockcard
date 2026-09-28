@@ -688,6 +688,52 @@ body::before {
 }
 
 
+.account-menu-button {
+ display: inline-flex;
+ align-items: center;
+ gap: 0.5rem;
+ min-width: 140px;
+ justify-content: center;
+}
+
+.account-menu {
+ border: none;
+ border-radius: 14px;
+ box-shadow: var(--sombra-forte);
+ padding: 0.5rem 0;
+ min-width: 220px;
+}
+
+.account-menu .dropdown-item {
+ display: flex;
+ align-items: center;
+ gap: 0.75rem;
+ padding: 0.75rem 1rem;
+ font-weight: 500;
+}
+
+.account-menu .dropdown-item:hover {
+ background: rgba(0, 206, 209, 0.08);
+}
+
+.account-menu .dropdown-header {
+ color: var(--cinza-medio);
+ font-size: 0.75rem;
+ letter-spacing: 0.08em;
+ text-transform: uppercase;
+ padding: 0.5rem 1rem 0.25rem;
+}
+
+.account-settings-form {
+ display: grid;
+ gap: 1rem;
+}
+
+.account-settings-form .form-text {
+ color: var(--cinza-medio);
+}
+
+
 @media (max-width: 768px) {
  .lockcard-main {
    padding-top: 1rem;
