@@ -1,3 +1,4 @@
+
 require('dotenv').config();
 
 const http = require('node:http');
@@ -8,12 +9,16 @@ const { Pool } = require('pg');
 
 const port = Number(process.env.PORT || 3000);
 const root = __dirname;
-if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL não foi configurada no arquivo .env.');
+
+if (!process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL não foi configurada no arquivo .env.');
+}
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false }
 });
+
 const sessions = new Map();
 
 async function initializeDatabase() {
@@ -69,49 +74,177 @@ async function initializeDatabase() {
       created_at timestamptz not null default now()
     );
   `);
-  await pool.query(`alter table cards add column if not exists door_id bigint`);
-  await pool.query(`alter table access_logs add column if not exists source text not null default 'site'`);
-  await pool.query(`alter table audit_logs add column if not exists source text not null default 'site'`);
-  await pool.query(`do $$ begin
-    if not exists (select 1 from pg_constraint where conname = 'cards_door_id_fkey') then
-      alter table cards add constraint cards_door_id_fkey foreign key (door_id) references doors(id) on delete restrict;
-    end if;
-  end $$`);
-  await pool.query(`create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())`);
-  const demoMigration = await pool.query(`select 1 from schema_migrations where name = 'remove-demo-records'`);
+
+  // Preparação da autenticação dos dispositivos ESP32.
+  await pool.query(`
+    alter table public.devices
+    add column if not exists token_hash text
+  `);
+
+  await pool.query(`
+    alter table public.devices
+    add column if not exists last_seen_at timestamptz
+  `);
+
+  await pool.query(`
+    alter table cards
+    add column if not exists door_id bigint
+  `);
+
+  await pool.query(`
+    alter table access_logs
+    add column if not exists source text not null default 'site'
+  `);
+
+  await pool.query(`
+    alter table audit_logs
+    add column if not exists source text not null default 'site'
+  `);
+
+  await pool.query(`
+    do $$ begin
+      if not exists (
+        select 1 from pg_constraint
+        where conname = 'cards_door_id_fkey'
+      ) then
+        alter table cards
+        add constraint cards_door_id_fkey
+        foreign key (door_id)
+        references doors(id)
+        on delete restrict;
+      end if;
+    end $$
+  `);
+
+  await pool.query(`
+    create table if not exists schema_migrations (
+      name text primary key,
+      applied_at timestamptz not null default now()
+    )
+  `);
+
+  const demoMigration = await pool.query(
+    `select 1 from schema_migrations
+     where name = 'remove-demo-records'`
+  );
+
   if (!demoMigration.rowCount) {
-    await pool.query(`delete from access_logs where card in ('A1:B2:C3:D4', 'E5:F6:G7:H8', 'I9:J0:K1:L2') or user_name in ('Usuário 1', 'Usuário 2', 'Usuário 3')`);
-    await pool.query(`delete from cards where identifier in ('A1:B2:C3:D4', 'E5:F6:G7:H8')`);
-    await pool.query(`delete from users where email in ('user1@email.com', 'user2@email.com', 'user3@email.com')`);
-    await pool.query(`delete from doors where name in ('Porta Principal', 'Academia', 'Sala de Reunião')`);
-    await pool.query(`insert into schema_migrations (name) values ('remove-demo-records')`);
+    await pool.query(`
+      delete from access_logs
+      where card in (
+        'A1:B2:C3:D4',
+        'E5:F6:G7:H8',
+        'I9:J0:K1:L2'
+      )
+      or user_name in (
+        'Usuário 1',
+        'Usuário 2',
+        'Usuário 3'
+      )
+    `);
+
+    await pool.query(`
+      delete from cards
+      where identifier in (
+        'A1:B2:C3:D4',
+        'E5:F6:G7:H8'
+      )
+    `);
+
+    await pool.query(`
+      delete from users
+      where email in (
+        'user1@email.com',
+        'user2@email.com',
+        'user3@email.com'
+      )
+    `);
+
+    await pool.query(`
+      delete from doors
+      where name in (
+        'Porta Principal',
+        'Academia',
+        'Sala de Reunião'
+      )
+    `);
+
+    await pool.query(`
+      insert into schema_migrations (name)
+      values ('remove-demo-records')
+    `);
+  }
+
+  const orphanAccessMigration = await pool.query(`
+    select 1 from schema_migrations
+    where name = 'remove-orphan-accesses'
+  `);
+
+  if (!orphanAccessMigration.rowCount) {
+    await pool.query(`
+      delete from access_logs
+      where not exists (
+        select 1 from doors
+        where lower(trim(doors.name)) =
+              lower(trim(access_logs.door))
+      )
+    `);
+
+    await pool.query(`
+      insert into schema_migrations (name)
+      values ('remove-orphan-accesses')
+    `);
   }
 }
 
 function send(response, status, data, headers = {}) {
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers });
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    ...headers
+  });
+
   response.end(JSON.stringify(data));
 }
 
 function readBody(request) {
   return new Promise((resolve, reject) => {
     let body = '';
-    request.on('data', chunk => { body += chunk; });
-    request.on('end', () => {
-      try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('JSON inválido')); }
+
+    request.on('data', chunk => {
+      body += chunk;
     });
+
+    request.on('end', () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch {
+        reject(new Error('JSON inválido'));
+      }
+    });
+
     request.on('error', reject);
   });
 }
 
-function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
-  return `${salt}:${crypto.scryptSync(password, salt, 64).toString('hex')}`;
+function hashPassword(
+  password,
+  salt = crypto.randomBytes(16).toString('hex')
+) {
+  return `${salt}:${crypto.scryptSync(
+    password,
+    salt,
+    64
+  ).toString('hex')}`;
 }
 
 function passwordMatches(password, stored) {
   const [salt, hash] = stored.split(':');
   const candidate = crypto.scryptSync(password, salt, 64);
-  return crypto.timingSafeEqual(candidate, Buffer.from(hash, 'hex'));
+
+  return crypto.timingSafeEqual(
+    candidate,
+    Buffer.from(hash, 'hex')
+  );
 }
 
 function tokenFor(accountId) {
@@ -121,174 +254,850 @@ function tokenFor(accountId) {
 }
 
 function sessionToken(request) {
-  return (request.headers.cookie || '').split(';').map(item => item.trim()).find(item => item.startsWith('lockcard_session='))?.split('=')[1];
+  return (request.headers.cookie || '')
+    .split(';')
+    .map(item => item.trim())
+    .find(item => item.startsWith('lockcard_session='))
+    ?.split('=')[1];
 }
 
 async function accountFrom(request) {
   const id = sessions.get(sessionToken(request));
+
   if (!id) return null;
-  const result = await pool.query('select id, name, email from accounts where id = $1', [id]);
+
+  const result = await pool.query(
+    'select id, name, email from accounts where id = $1',
+    [id]
+  );
+
   return result.rows[0] || null;
 }
 
 async function requireAccount(request, response) {
   const account = await accountFrom(request);
-  if (!account) send(response, 401, { error: 'Faça login para continuar.' });
+
+  if (!account) {
+    send(response, 401, {
+      error: 'Faça login para continuar.'
+    });
+  }
+
   return account;
 }
 
-async function logAction(accountId, action, details = '', source = 'site') {
-  await pool.query('insert into audit_logs (account_id, action, details, source) values ($1, $2, $3, $4)', [accountId, action, details, source]);
+async function logAction(
+  accountId,
+  action,
+  details = '',
+  source = 'site'
+) {
+  await pool.query(
+    `insert into audit_logs
+     (account_id, action, details, source)
+     values ($1, $2, $3, $4)`,
+    [accountId, action, details, source]
+  );
 }
 
 async function handleApi(request, response, url) {
   try {
-    if (request.method === 'POST' && url.pathname === '/api/auth/register') {
-      const { name, email, password } = await readBody(request);
-      if (!name || !email || !password || password.length < 6) return send(response, 400, { error: 'Informe nome, e-mail e senha com pelo menos 6 caracteres.' });
-      const normalizedEmail = email.trim().toLowerCase();
-      const existing = await pool.query('select id from accounts where email = $1', [normalizedEmail]);
-      if (existing.rowCount) return send(response, 409, { error: 'Este e-mail já está cadastrado.' });
-      const result = await pool.query('insert into accounts (name, email, password_hash) values ($1, $2, $3) returning id, name, email', [name.trim(), normalizedEmail, hashPassword(password)]);
-      const account = result.rows[0];
-      const token = tokenFor(account.id);
-      return send(response, 201, account, { 'Set-Cookie': `lockcard_session=${token}; HttpOnly; SameSite=Lax; Path=/` });
-    }
-    if (request.method === 'POST' && url.pathname === '/api/auth/login') {
-      const { email, password } = await readBody(request);
-      const result = await pool.query('select * from accounts where email = $1', [email?.trim().toLowerCase()]);
-      const account = result.rows[0];
-      if (!account || !passwordMatches(password || '', account.password_hash)) return send(response, 401, { error: 'E-mail ou senha inválidos.' });
-      const token = tokenFor(account.id);
-      await logAction(account.id, 'login');
-      return send(response, 200, { name: account.name, email: account.email }, { 'Set-Cookie': `lockcard_session=${token}; HttpOnly; SameSite=Lax; Path=/` });
-    }
-    if (request.method === 'POST' && url.pathname === '/api/auth/logout') {
-      sessions.delete(sessionToken(request));
-      return send(response, 200, { ok: true }, { 'Set-Cookie': 'lockcard_session=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/' });
-    }
-    if (request.method === 'GET' && url.pathname === '/api/auth/me') return send(response, 200, { account: await accountFrom(request) });
 
-    const account = await requireAccount(request, response);
+    // ==========================================
+    // COMUNICAÇÃO DO ESP32 COM O LOCKCARD
+    // ==========================================
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/devices/heartbeat'
+    ) {
+      const authorization =
+        request.headers.authorization || '';
+
+      const match =
+        /^Bearer ([a-f0-9]{64})$/i.exec(authorization);
+
+      if (!match) {
+        return send(response, 401, {
+          error: 'Credencial do dispositivo ausente ou inválida.'
+        });
+      }
+
+      // O token original não fica salvo no banco.
+      // Apenas seu hash SHA-256 é armazenado.
+      const tokenHash = crypto
+        .createHash('sha256')
+        .update(match[1])
+        .digest('hex');
+
+      const result = await pool.query(`
+        update public.devices
+        set status = 'online',
+            last_seen_at = now()
+        where token_hash = $1
+          and status <> 'disabled'
+        returning id, name, last_seen_at
+      `, [tokenHash]);
+
+      if (!result.rowCount) {
+        return send(response, 401, {
+          error: 'Dispositivo não autorizado.'
+        });
+      }
+
+      return send(response, 200, {
+        ok: true,
+        device: result.rows[0].name,
+        lastSeenAt: result.rows[0].last_seen_at
+      });
+    }
+
+    // ==========================================
+    // AUTENTICAÇÃO DOS USUÁRIOS
+    // ==========================================
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/auth/register'
+    ) {
+      const { name, email, password } =
+        await readBody(request);
+
+      if (
+        !name ||
+        !email ||
+        !password ||
+        password.length < 6
+      ) {
+        return send(response, 400, {
+          error: 'Informe nome, e-mail e senha com pelo menos 6 caracteres.'
+        });
+      }
+
+      const normalizedEmail =
+        email.trim().toLowerCase();
+
+      const existing = await pool.query(
+        'select id from accounts where email = $1',
+        [normalizedEmail]
+      );
+
+      if (existing.rowCount) {
+        return send(response, 409, {
+          error: 'Este e-mail já está cadastrado.'
+        });
+      }
+
+      const result = await pool.query(
+        `insert into accounts
+         (name, email, password_hash)
+         values ($1, $2, $3)
+         returning id, name, email`,
+        [
+          name.trim(),
+          normalizedEmail,
+          hashPassword(password)
+        ]
+      );
+
+      const account = result.rows[0];
+      const token = tokenFor(account.id);
+
+      return send(response, 201, account, {
+        'Set-Cookie':
+          `lockcard_session=${token}; HttpOnly; SameSite=Lax; Path=/`
+      });
+    }
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/auth/login'
+    ) {
+      const { email, password } =
+        await readBody(request);
+
+      const result = await pool.query(
+        'select * from accounts where email = $1',
+        [email?.trim().toLowerCase()]
+      );
+
+      const account = result.rows[0];
+
+      if (
+        !account ||
+        !passwordMatches(
+          password || '',
+          account.password_hash
+        )
+      ) {
+        return send(response, 401, {
+          error: 'E-mail ou senha inválidos.'
+        });
+      }
+
+      const token = tokenFor(account.id);
+
+      await logAction(account.id, 'login');
+
+      return send(response, 200, {
+        name: account.name,
+        email: account.email
+      }, {
+        'Set-Cookie':
+          `lockcard_session=${token}; HttpOnly; SameSite=Lax; Path=/`
+      });
+    }
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/auth/logout'
+    ) {
+      sessions.delete(sessionToken(request));
+
+      return send(response, 200, {
+        ok: true
+      }, {
+        'Set-Cookie':
+          'lockcard_session=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/'
+      });
+    }
+
+    if (
+      request.method === 'GET' &&
+      url.pathname === '/api/auth/me'
+    ) {
+      return send(response, 200, {
+        account: await accountFrom(request)
+      });
+    }
+
+    const account = await requireAccount(
+      request,
+      response
+    );
+
     if (!account) return;
-    const resourceMatch = url.pathname.match(/^\/api\/(users|cards|doors)\/(\d+)$/);
-    if (resourceMatch && request.method === 'PUT') {
+
+    // ==========================================
+    // EDITAR E EXCLUIR REGISTROS
+    // ==========================================
+
+    const resourceMatch = url.pathname.match(
+      /^\/api\/(users|cards|doors)\/(\d+)$/
+    );
+
+    if (
+      resourceMatch &&
+      request.method === 'PUT'
+    ) {
       const [, resource, id] = resourceMatch;
       const body = await readBody(request);
+
       const statements = {
-        users: ['update users set name = $1, email = $2, phone = $3, status = $4 where id = $5', [body.name, body.email, body.phone, body.status, id]],
-        cards: ['update cards set identifier = $1, user_name = $2, type = $3, status = $4, door_id = $5 where id = $6', [body.identifier, body.userName, body.type, body.status, body.doorId, id]],
-        doors: ['update doors set name = $1, description = $2, status = $3 where id = $4', [body.name, body.description, body.status || 'fechada', id]]
+        users: [
+          `update users
+           set name = $1,
+               email = $2,
+               phone = $3,
+               status = $4
+           where id = $5`,
+          [
+            body.name,
+            body.email,
+            body.phone,
+            body.status,
+            id
+          ]
+        ],
+        cards: [
+          `update cards
+           set identifier = $1,
+               user_name = $2,
+               type = $3,
+               status = $4,
+               door_id = $5
+           where id = $6`,
+          [
+            body.identifier,
+            body.userName,
+            body.type,
+            body.status,
+            body.doorId,
+            id
+          ]
+        ],
+        doors: [
+          `update doors
+           set name = $1,
+               description = $2,
+               status = $3
+           where id = $4`,
+          [
+            body.name,
+            body.description,
+            body.status || 'fechada',
+            id
+          ]
+        ]
       };
+
       const [sql, values] = statements[resource];
+
       const result = await pool.query(sql, values);
-      if (!result.rowCount) return send(response, 404, { error: 'Registro não encontrado.' });
-      await logAction(account.id, `update_${resource}`, id);
+
+      if (!result.rowCount) {
+        return send(response, 404, {
+          error: 'Registro não encontrado.'
+        });
+      }
+
+      await logAction(
+        account.id,
+        `update_${resource}`,
+        id
+      );
+
       return send(response, 200, { ok: true });
     }
-    if (resourceMatch && request.method === 'DELETE') {
+
+    if (
+      resourceMatch &&
+      request.method === 'DELETE'
+    ) {
       const [, resource, id] = resourceMatch;
-      const result = await pool.query(`delete from ${resource} where id = $1`, [id]);
-      if (!result.rowCount) return send(response, 404, { error: 'Registro não encontrado.' });
-      await logAction(account.id, `delete_${resource}`, id);
+
+      const result = await pool.query(
+        `delete from ${resource} where id = $1`,
+        [id]
+      );
+
+      if (!result.rowCount) {
+        return send(response, 404, {
+          error: 'Registro não encontrado.'
+        });
+      }
+
+      await logAction(
+        account.id,
+        `delete_${resource}`,
+        id
+      );
+
       return send(response, 200, { ok: true });
     }
-    if (request.method === 'GET' && url.pathname === '/api/users') return send(response, 200, (await pool.query('select * from users order by id desc')).rows);
-    if (request.method === 'POST' && url.pathname === '/api/users') {
+
+    // ==========================================
+    // USUÁRIOS
+    // ==========================================
+
+    if (
+      request.method === 'GET' &&
+      url.pathname === '/api/users'
+    ) {
+      return send(
+        response,
+        200,
+        (await pool.query(
+          'select * from users order by id desc'
+        )).rows
+      );
+    }
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/users'
+    ) {
       const body = await readBody(request);
-      const result = await pool.query('insert into users (name, email, phone, status) values ($1, $2, $3, $4) returning *', [body.name, body.email, body.phone, body.status || 'ativo']);
-      await logAction(account.id, 'create_user', body.email);
+
+      const result = await pool.query(
+        `insert into users
+         (name, email, phone, status)
+         values ($1, $2, $3, $4)
+         returning *`,
+        [
+          body.name,
+          body.email,
+          body.phone,
+          body.status || 'ativo'
+        ]
+      );
+
+      await logAction(
+        account.id,
+        'create_user',
+        body.email
+      );
+
       return send(response, 201, result.rows[0]);
     }
-    if (request.method === 'GET' && url.pathname === '/api/cards') return send(response, 200, (await pool.query('select cards.*, doors.name as door_name from cards left join doors on doors.id = cards.door_id order by cards.id desc')).rows);
-    if (request.method === 'POST' && url.pathname === '/api/cards') {
+
+    // ==========================================
+    // CARTÕES RFID
+    // ==========================================
+
+    if (
+      request.method === 'GET' &&
+      url.pathname === '/api/cards'
+    ) {
+      return send(
+        response,
+        200,
+        (await pool.query(`
+          select cards.*,
+                 doors.name as door_name
+          from cards
+          left join doors
+            on doors.id = cards.door_id
+          order by cards.id desc
+        `)).rows
+      );
+    }
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/cards'
+    ) {
       const body = await readBody(request);
-      if (!body.doorId) return send(response, 400, { error: 'Vincule o cartão a uma porta antes de salvar.' });
-      const door = await pool.query('select id from doors where id = $1', [body.doorId]);
-      if (!door.rowCount) return send(response, 400, { error: 'A porta selecionada não existe.' });
-      const result = await pool.query('insert into cards (identifier, user_name, type, door_id) values ($1, $2, $3, $4) returning *', [body.identifier, body.userName, body.type, body.doorId]);
-      await logAction(account.id, 'create_card', body.identifier);
+
+      if (!body.doorId) {
+        return send(response, 400, {
+          error: 'Vincule o cartão a uma porta antes de salvar.'
+        });
+      }
+
+      const door = await pool.query(
+        'select id from doors where id = $1',
+        [body.doorId]
+      );
+
+      if (!door.rowCount) {
+        return send(response, 400, {
+          error: 'A porta selecionada não existe.'
+        });
+      }
+
+      const result = await pool.query(
+        `insert into cards
+         (identifier, user_name, type, door_id)
+         values ($1, $2, $3, $4)
+         returning *`,
+        [
+          body.identifier,
+          body.userName,
+          body.type,
+          body.doorId
+        ]
+      );
+
+      await logAction(
+        account.id,
+        'create_card',
+        body.identifier
+      );
+
       return send(response, 201, result.rows[0]);
     }
-    if (request.method === 'GET' && url.pathname === '/api/doors') return send(response, 200, (await pool.query('select * from doors order by id')).rows);
-    if (request.method === 'POST' && url.pathname === '/api/doors') {
+
+    // ==========================================
+    // PORTAS
+    // ==========================================
+
+    if (
+      request.method === 'GET' &&
+      url.pathname === '/api/doors'
+    ) {
+      return send(
+        response,
+        200,
+        (await pool.query(
+          'select * from doors order by id'
+        )).rows
+      );
+    }
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/doors'
+    ) {
       const body = await readBody(request);
-      const result = await pool.query('insert into doors (name, description) values ($1, $2) returning *', [body.name, body.description]);
-      await logAction(account.id, 'create_door', body.name);
+
+      const result = await pool.query(
+        `insert into doors
+         (name, description)
+         values ($1, $2)
+         returning *`,
+        [
+          body.name,
+          body.description
+        ]
+      );
+
+      await logAction(
+        account.id,
+        'create_door',
+        body.name
+      );
+
       return send(response, 201, result.rows[0]);
     }
-    if (request.method === 'POST' && url.pathname === '/api/accesses') {
+
+    // ==========================================
+    // REGISTROS DE ACESSO
+    // ==========================================
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/accesses'
+    ) {
       const body = await readBody(request);
-      const source = body.source === 'app' ? 'app' : 'site';
+
+      const source =
+        body.source === 'app' ? 'app' : 'site';
+
       let status = body.status || 'Permitido';
+
       if (status === 'Permitido') {
-        const linkedCard = await pool.query('select cards.id from cards join doors on doors.id = cards.door_id where cards.identifier = $1 and doors.name = $2', [body.card, body.door]);
-        if (!linkedCard.rowCount) return send(response, 403, { error: 'Este cartão não está vinculado a esta porta.' });
+        const linkedCard = await pool.query(
+          `select cards.id
+           from cards
+           join doors
+             on doors.id = cards.door_id
+           where cards.identifier = $1
+             and doors.name = $2`,
+          [body.card, body.door]
+        );
+
+        if (!linkedCard.rowCount) {
+          return send(response, 403, {
+            error: 'Este cartão não está vinculado a esta porta.'
+          });
+        }
       }
-      await pool.query('insert into access_logs (user_name, card, door, type, status, source) values ($1, $2, $3, $4, $5, $6)', [body.userName, body.card, body.door, body.type || 'Porta', status, source]);
-      await logAction(account.id, 'create_access', body.door, source);
+
+      await pool.query(
+        `insert into access_logs
+         (user_name, card, door, type, status, source)
+         values ($1, $2, $3, $4, $5, $6)`,
+        [
+          body.userName,
+          body.card,
+          body.door,
+          body.type || 'Porta',
+          status,
+          source
+        ]
+      );
+
+      await logAction(
+        account.id,
+        'create_access',
+        body.door,
+        source
+      );
+
       return send(response, 201, { ok: true });
     }
-    if (request.method === 'GET' && url.pathname === '/api/accesses') return send(response, 200, (await pool.query('select * from access_logs order by id desc')).rows);
-    if (request.method === 'POST' && url.pathname === '/api/events') {
+
+    if (
+      request.method === 'GET' &&
+      url.pathname === '/api/accesses'
+    ) {
+      return send(
+        response,
+        200,
+        (await pool.query(
+          'select * from access_logs order by id desc'
+        )).rows
+      );
+    }
+
+    // ==========================================
+    // EVENTOS
+    // ==========================================
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/events'
+    ) {
       const body = await readBody(request);
-      const source = body.source === 'app' ? 'app' : 'site';
-      if (!body.action) return send(response, 400, { error: 'A ação do evento é obrigatória.' });
-      await logAction(account.id, body.action, JSON.stringify(body.details || {}), source);
+
+      const source =
+        body.source === 'app' ? 'app' : 'site';
+
+      if (!body.action) {
+        return send(response, 400, {
+          error: 'A ação do evento é obrigatória.'
+        });
+      }
+
+      await logAction(
+        account.id,
+        body.action,
+        JSON.stringify(body.details || {}),
+        source
+      );
+
       return send(response, 201, { ok: true });
     }
-    if (request.method === 'GET' && url.pathname === '/api/reports/summary') {
-      const [totals, byHour, byUser, byDoor, bySource, recentEvents] = await Promise.all([
-        pool.query(`select count(*)::int as total, count(*) filter (where status = 'Permitido')::int as allowed, count(*) filter (where status <> 'Permitido')::int as denied from access_logs`),
-        pool.query(`select extract(hour from created_at)::int as hour, count(*)::int as total from access_logs group by hour order by hour`),
-        pool.query(`select user_name as name, count(*)::int as total from access_logs group by user_name order by total desc`),
-        pool.query(`select door as name, count(*)::int as total from access_logs group by door order by total desc`),
-        pool.query(`select source, count(*)::int as total from access_logs group by source order by source`),
-        pool.query(`select user_name, card, door, type, status, source, created_at from access_logs order by created_at desc limit 20`)
+
+    // ==========================================
+    // RELATÓRIOS
+    // ==========================================
+
+    if (
+      request.method === 'GET' &&
+      url.pathname === '/api/reports/summary'
+    ) {
+      const [
+        totals,
+        byHour,
+        byUser,
+        byDoor,
+        bySource,
+        recentEvents
+      ] = await Promise.all([
+        pool.query(`
+          select count(*)::int as total,
+          count(*) filter (
+            where status = 'Permitido'
+          )::int as allowed,
+          count(*) filter (
+            where status <> 'Permitido'
+          )::int as denied
+          from access_logs
+        `),
+
+        pool.query(`
+          select extract(hour from created_at)::int as hour,
+          count(*)::int as total
+          from access_logs
+          group by hour
+          order by hour
+        `),
+
+        pool.query(`
+          select users.name,
+          count(access_logs.id)::int as total
+          from users
+          left join access_logs
+            on lower(trim(access_logs.user_name)) =
+               lower(trim(users.name))
+          group by users.id, users.name
+          order by users.name
+        `),
+
+        pool.query(`
+          select door as name,
+          count(*)::int as total
+          from access_logs
+          group by door
+          order by total desc
+        `),
+
+        pool.query(`
+          select source,
+          count(*)::int as total
+          from access_logs
+          group by source
+          order by source
+        `),
+
+        pool.query(`
+          select user_name, card, door,
+                 type, status, source, created_at
+          from access_logs
+          order by created_at desc
+          limit 20
+        `)
       ]);
-      return send(response, 200, { totals: totals.rows[0], byHour: byHour.rows, byUser: byUser.rows, byDoor: byDoor.rows, bySource: bySource.rows, recent: recentEvents.rows });
+
+      return send(response, 200, {
+        totals: totals.rows[0],
+        byHour: byHour.rows,
+        byUser: byUser.rows,
+        byDoor: byDoor.rows,
+        bySource: bySource.rows,
+        recent: recentEvents.rows
+      });
     }
-    if (request.method === 'POST' && url.pathname === '/api/auth/change-password') {
-      const account = await requireAccount(request, response);
-      if (!account) return;
-      const { currentPassword, newPassword } = await readBody(request);
-      if (!currentPassword || !newPassword || newPassword.length < 6) {
-        return send(response, 400, { error: 'Informe a senha atual e uma nova senha com pelo menos 6 caracteres.' });
+
+    // ==========================================
+    // ALTERAR SENHA
+    // ==========================================
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/auth/change-password'
+    ) {
+      const { currentPassword, newPassword } =
+        await readBody(request);
+
+      if (
+        !currentPassword ||
+        !newPassword ||
+        newPassword.length < 6
+      ) {
+        return send(response, 400, {
+          error: 'Informe a senha atual e uma nova senha com pelo menos 6 caracteres.'
+        });
       }
-      const result = await pool.query('select password_hash from accounts where id = $1', [account.id]);
+
+      const result = await pool.query(
+        'select password_hash from accounts where id = $1',
+        [account.id]
+      );
+
       const stored = result.rows[0]?.password_hash;
-      if (!stored || !passwordMatches(currentPassword, stored)) {
-        return send(response, 401, { error: 'Senha atual incorreta.' });
+
+      if (
+        !stored ||
+        !passwordMatches(currentPassword, stored)
+      ) {
+        return send(response, 401, {
+          error: 'Senha atual incorreta.'
+        });
       }
-      await pool.query('update accounts set password_hash = $1 where id = $2', [hashPassword(newPassword), account.id]);
-      await logAction(account.id, 'change_password');
+
+      await pool.query(
+        `update accounts
+         set password_hash = $1
+         where id = $2`,
+        [
+          hashPassword(newPassword),
+          account.id
+        ]
+      );
+
+      await logAction(
+        account.id,
+        'change_password'
+      );
+
       return send(response, 200, { ok: true });
     }
-    return send(response, 404, { error: 'Rota não encontrada.' });
+
+    return send(response, 404, {
+      error: 'Rota não encontrada.'
+    });
+
   } catch (error) {
-    const message = error.code === '23505' ? 'Este registro já existe.' : 'Não foi possível concluir a operação.';
+    const message =
+      error.code === '23505'
+        ? 'Este registro já existe.'
+        : 'Não foi possível concluir a operação.';
+
     console.error(error.message);
-    return send(response, 400, { error: message });
+
+    return send(response, 400, {
+      error: message
+    });
   }
 }
 
+// ==========================================
+// ARQUIVOS ESTÁTICOS DO SITE
+// ==========================================
+
 function serveStatic(request, response, url) {
-  const requested = url.pathname === '/' ? '/index.html' : url.pathname;
-  const filePath = path.resolve(root, `.${requested}`);
-  if (!filePath.startsWith(root) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) return send(response, 404, { error: 'Arquivo não encontrado.' });
-  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
-  response.writeHead(200, { 'Content-Type': types[path.extname(filePath)] || 'application/octet-stream' });
+  const requested =
+    url.pathname === '/'
+      ? '/index.html'
+      : url.pathname;
+
+  const filePath = path.resolve(
+    root,
+    `.${requested}`
+  );
+
+  const allowedExtensions = new Set([
+    '.html',
+    '.css',
+    '.js',
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.svg',
+    '.ico',
+    '.webp',
+    '.woff',
+    '.woff2'
+  ]);
+
+  const segments = requested.split('/');
+
+  // Impede a exposição de arquivos internos.
+  if (
+    segments.some(segment => segment.startsWith('.')) ||
+    path.basename(requested).toLowerCase() === 'server.js' ||
+    !allowedExtensions.has(
+      path.extname(requested).toLowerCase()
+    )
+  ) {
+    return send(response, 404, {
+      error: 'Arquivo não encontrado.'
+    });
+  }
+
+  if (
+    !filePath.startsWith(root + path.sep) ||
+    !fs.existsSync(filePath) ||
+    fs.statSync(filePath).isDirectory()
+  ) {
+    return send(response, 404, {
+      error: 'Arquivo não encontrado.'
+    });
+  }
+
+  const types = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8'
+  };
+
+  response.writeHead(200, {
+    'Content-Type':
+      types[path.extname(filePath)] ||
+      'application/octet-stream'
+  });
+
   fs.createReadStream(filePath).pipe(response);
 }
 
-initializeDatabase().then(() => {
-  http.createServer(async (request, response) => {
-    const url = new URL(request.url, `http://${request.headers.host}`);
-    if (url.pathname.startsWith('/api/')) return handleApi(request, response, url);
-    if (request.method === 'GET') return serveStatic(request, response, url);
-    send(response, 405, { error: 'Método não permitido.' });
-  }).listen(port, () => console.log(`LockCard disponível em http://localhost:${port}`));
-}).catch(error => {
-  console.error('Não foi possível conectar ao Supabase:', error.message);
-  process.exit(1);
-});
+// ==========================================
+// INICIALIZAÇÃO DO SERVIDOR
+// ==========================================
+
+initializeDatabase()
+  .then(() => {
+    http.createServer(async (request, response) => {
+      const url = new URL(
+        request.url,
+        `http://${request.headers.host}`
+      );
+
+      if (url.pathname.startsWith('/api/')) {
+        return handleApi(request, response, url);
+      }
+
+      if (request.method === 'GET') {
+        return serveStatic(request, response, url);
+      }
+
+      send(response, 405, {
+        error: 'Método não permitido.'
+      });
+
+    }).listen(port, () => {
+      console.log(
+        `LockCard disponível em http://localhost:${port}`
+      );
+    });
+  })
+  .catch(error => {
+    console.error(
+      'Não foi possível conectar ao Supabase:',
+      error.message
+    );
+
+    process.exit(1);
+  });
