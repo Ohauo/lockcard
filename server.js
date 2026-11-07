@@ -97,6 +97,69 @@ async function initializeDatabase() {
   `);
 
   await pool.query(`
+    alter table users
+    add column if not exists property_id bigint
+    references properties(id) on delete restrict
+  `);
+
+  await pool.query(`
+    alter table access_logs
+    add column if not exists door_id bigint
+    references doors(id) on delete set null
+  `);
+
+  await pool.query(`
+    with account_properties as (
+      select account_id, property_id
+      from property_members
+      union
+      select created_by as account_id, id as property_id
+      from properties
+    ), user_properties as (
+      select users.id, min(account_properties.property_id) as property_id
+      from users
+      join audit_logs
+        on audit_logs.action = 'create_user'
+       and lower(trim(audit_logs.details)) = lower(trim(users.email))
+      join account_properties
+        on account_properties.account_id = audit_logs.account_id
+      where users.property_id is null
+      group by users.id
+      having count(distinct account_properties.property_id) = 1
+    )
+    update users
+    set property_id = user_properties.property_id
+    from user_properties
+    where users.id = user_properties.id
+  `);
+
+  await pool.query(`
+    with matching_doors as (
+      select access_logs.id, min(doors.id) as door_id
+      from access_logs
+      join doors
+        on lower(trim(doors.name)) = lower(trim(access_logs.door))
+      where access_logs.door_id is null
+      group by access_logs.id
+      having count(distinct doors.id) = 1
+    )
+    update access_logs
+    set door_id = matching_doors.door_id
+    from matching_doors
+    where access_logs.id = matching_doors.id
+  `);
+
+  await pool.query(`
+    create index if not exists users_property_id_idx
+    on users(property_id)
+  `);
+
+  await pool.query(`
+    create index if not exists access_logs_door_id_created_at_idx
+    on access_logs(door_id, created_at desc)
+  `);
+
+  await pool.query(`
     alter table audit_logs
     add column if not exists source text not null default 'site'
   `);
@@ -300,6 +363,359 @@ async function logAction(
   );
 }
 
+async function propertyForAccount(
+  account,
+  response,
+  propertyId,
+  requireAdmin = false
+) {
+  if (!propertyId) {
+    const accessible = await pool.query(`
+      select properties.id
+      from properties
+      where properties.created_by = $1
+         or exists (
+           select 1 from property_members
+           where property_members.property_id = properties.id
+             and property_members.account_id = $1
+         )
+      order by properties.id
+      limit 2
+    `, [account.id]);
+
+    if (!accessible.rowCount) {
+      send(response, 403, { error: 'Esta conta não possui uma propriedade vinculada.' });
+      return null;
+    }
+    if (accessible.rowCount > 1) {
+      send(response, 400, { error: 'Selecione uma propriedade.' });
+      return null;
+    }
+    propertyId = accessible.rows[0].id;
+  } else if (!/^\d+$/.test(String(propertyId))) {
+    send(response, 400, { error: 'Selecione uma propriedade válida.' });
+    return null;
+  }
+
+  const result = await pool.query(`
+    select properties.id, properties.name, properties.description,
+           case
+             when properties.created_by = $1 then 'owner'
+             else property_members.role
+           end as role
+    from properties
+    left join property_members
+      on property_members.property_id = properties.id
+     and property_members.account_id = $1
+    where properties.id = $2
+      and (properties.created_by = $1 or property_members.account_id = $1)
+    limit 1
+  `, [account.id, propertyId]);
+
+  const property = result.rows[0];
+  if (!property) {
+    send(response, 404, { error: 'Propriedade não encontrada.' });
+    return null;
+  }
+
+  if (requireAdmin && !['owner', 'admin'].includes(property.role)) {
+    send(response, 403, { error: 'Você não tem permissão para alterar esta propriedade.' });
+    return null;
+  }
+
+  return property;
+}
+
+async function handlePropertyDataRoute(request, response, url, account) {
+  const itemMatch = url.pathname.match(
+    /^\/api\/(users|cards|doors)\/(\d+)$/
+  );
+  const collectionMatch = url.pathname.match(
+    /^\/api\/(users|cards|doors|accesses)$/
+  );
+  const isReport = url.pathname === '/api/reports/summary';
+
+  if (!itemMatch && !collectionMatch && !isReport) return false;
+
+  if (collectionMatch?.[1] === 'accesses' && request.method === 'POST') {
+    return send(response, 405, {
+      error: 'Registros de acesso são gerados por dispositivos autorizados.'
+    }), true;
+  }
+
+  const resource = itemMatch?.[1] || collectionMatch?.[1];
+  const isWrite = ['POST', 'PUT', 'DELETE'].includes(request.method);
+  const property = await propertyForAccount(
+    account,
+    response,
+    url.searchParams.get('propertyId'),
+    isWrite
+  );
+  if (!property) return true;
+
+  if (isReport) {
+    if (request.method !== 'GET') {
+      send(response, 405, { error: 'Método não permitido.' });
+      return true;
+    }
+
+    const [totals, byHour, byUser, byDoor, bySource, recent] =
+      await Promise.all([
+        pool.query(`
+          select count(*)::int as total,
+                 count(*) filter (where access_logs.status = 'Permitido')::int as allowed,
+                 count(*) filter (where access_logs.status <> 'Permitido')::int as denied
+          from access_logs
+          join doors on doors.id = access_logs.door_id
+          where doors.property_id = $1
+        `, [property.id]),
+        pool.query(`
+          select extract(hour from access_logs.created_at)::int as hour,
+                 count(*)::int as total
+          from access_logs
+          join doors on doors.id = access_logs.door_id
+          where doors.property_id = $1
+          group by hour
+          order by hour
+        `, [property.id]),
+        pool.query(`
+          select access_logs.user_name as name,
+                 count(*)::int as total
+          from access_logs
+          join doors on doors.id = access_logs.door_id
+          where doors.property_id = $1
+          group by access_logs.user_name
+          order by access_logs.user_name
+        `, [property.id]),
+        pool.query(`
+          select doors.name, count(access_logs.id)::int as total
+          from doors
+          left join access_logs on access_logs.door_id = doors.id
+          where doors.property_id = $1
+          group by doors.id, doors.name
+          order by total desc
+        `, [property.id]),
+        pool.query(`
+          select access_logs.source, count(*)::int as total
+          from access_logs
+          join doors on doors.id = access_logs.door_id
+          where doors.property_id = $1
+          group by access_logs.source
+          order by access_logs.source
+        `, [property.id]),
+        pool.query(`
+          select access_logs.user_name, access_logs.card,
+                 doors.name as door, access_logs.type, access_logs.status,
+                 access_logs.source, access_logs.created_at
+          from access_logs
+          join doors on doors.id = access_logs.door_id
+          where doors.property_id = $1
+          order by access_logs.created_at desc
+          limit 20
+        `, [property.id])
+      ]);
+
+    send(response, 200, {
+      totals: totals.rows[0],
+      byHour: byHour.rows,
+      byUser: byUser.rows,
+      byDoor: byDoor.rows,
+      bySource: bySource.rows,
+      recent: recent.rows
+    });
+    return true;
+  }
+
+  if (itemMatch) {
+    const [, itemResource, id] = itemMatch;
+    if (request.method === 'PUT') {
+      const body = await readBody(request);
+      let result;
+
+      if (itemResource === 'users') {
+        result = await pool.query(`
+          update users
+          set name = $1, email = $2, phone = $3, status = $4
+          where id = $5 and property_id = $6
+        `, [body.name, body.email, body.phone, body.status, id, property.id]);
+      } else if (itemResource === 'cards') {
+        const door = await pool.query(
+          'select id from doors where id = $1 and property_id = $2',
+          [body.doorId, property.id]
+        );
+        const user = await pool.query(
+          `select id from users
+           where property_id = $1 and lower(trim(name)) = lower(trim($2))
+           limit 1`,
+          [property.id, body.userName]
+        );
+        if (!door.rowCount || !user.rowCount) {
+          send(response, 400, { error: 'Selecione uma fechadura desta propriedade.' });
+          return true;
+        }
+        result = await pool.query(`
+          update cards
+          set identifier = $1, user_name = $2, type = $3,
+              status = $4, door_id = $5
+          where id = $6 and exists (
+            select 1 from doors
+            where doors.id = cards.door_id and doors.property_id = $7
+          )
+        `, [body.identifier, body.userName, body.type, body.status, body.doorId, id, property.id]);
+      } else {
+        result = await pool.query(`
+          update doors set name = $1, description = $2
+          where id = $3 and property_id = $4
+        `, [body.name, body.description, id, property.id]);
+      }
+
+      if (!result.rowCount) {
+        send(response, 404, { error: 'Registro não encontrado nesta propriedade.' });
+        return true;
+      }
+      await logAction(account.id, `update_${itemResource}`, id);
+      send(response, 200, { ok: true });
+      return true;
+    }
+
+    if (request.method === 'DELETE') {
+      const deleteQueries = {
+        users: [
+          'delete from users where id = $1 and property_id = $2',
+          [id, property.id]
+        ],
+        cards: [
+          `delete from cards where id = $1 and exists (
+             select 1 from doors where doors.id = cards.door_id and doors.property_id = $2
+           )`,
+          [id, property.id]
+        ],
+        doors: [
+          'delete from doors where id = $1 and property_id = $2',
+          [id, property.id]
+        ]
+      };
+      const [sql, values] = deleteQueries[itemResource];
+      const result = await pool.query(sql, values);
+      if (!result.rowCount) {
+        send(response, 404, { error: 'Registro não encontrado nesta propriedade.' });
+        return true;
+      }
+      await logAction(account.id, `delete_${itemResource}`, id);
+      send(response, 200, { ok: true });
+      return true;
+    }
+
+    send(response, 405, { error: 'Método não permitido.' });
+    return true;
+  }
+
+  if (resource === 'accesses') {
+    if (request.method !== 'GET') {
+      send(response, 405, { error: 'Método não permitido.' });
+      return true;
+    }
+    const result = await pool.query(`
+      select access_logs.id, access_logs.user_name, access_logs.card,
+             doors.name as door, access_logs.type, access_logs.status,
+             access_logs.source, access_logs.created_at
+      from access_logs
+      join doors on doors.id = access_logs.door_id
+      where doors.property_id = $1
+      order by access_logs.created_at desc
+    `, [property.id]);
+    send(response, 200, result.rows);
+    return true;
+  }
+
+  if (request.method === 'GET') {
+    if (resource === 'users') {
+      const result = await pool.query(
+        'select * from users where property_id = $1 order by id desc',
+        [property.id]
+      );
+      send(response, 200, result.rows);
+      return true;
+    }
+    if (resource === 'cards') {
+      const result = await pool.query(`
+        select cards.*, doors.name as door_name
+        from cards
+        join doors on doors.id = cards.door_id
+        where doors.property_id = $1
+          and exists (
+            select 1 from users
+            where users.property_id = doors.property_id
+              and lower(trim(users.name)) = lower(trim(cards.user_name))
+          )
+        order by cards.id desc
+      `, [property.id]);
+      send(response, 200, result.rows);
+      return true;
+    }
+    const result = await pool.query(
+      'select * from doors where property_id = $1 order by id',
+      [property.id]
+    );
+    send(response, 200, result.rows);
+    return true;
+  }
+
+  if (request.method === 'POST') {
+    const body = await readBody(request);
+    if (resource === 'users') {
+      if (!body.name?.trim() || !body.email?.trim() || !body.phone?.trim()) {
+        send(response, 400, { error: 'Informe nome, e-mail e telefone.' });
+        return true;
+      }
+      const result = await pool.query(`
+        insert into users (name, email, phone, status, property_id)
+        values ($1, $2, $3, $4, $5) returning *
+      `, [body.name.trim(), body.email.trim(), body.phone.trim(), body.status || 'ativo', property.id]);
+      await logAction(account.id, 'create_user', body.email, 'app');
+      send(response, 201, result.rows[0]);
+      return true;
+    }
+    if (resource === 'cards') {
+      const door = await pool.query(
+        'select id from doors where id = $1 and property_id = $2',
+        [body.doorId, property.id]
+      );
+      const user = await pool.query(
+        `select id from users
+         where property_id = $1 and lower(trim(name)) = lower(trim($2))
+         limit 1`,
+        [property.id, body.userName]
+      );
+      if (!body.identifier?.trim() || !body.userName?.trim() || !door.rowCount || !user.rowCount) {
+        send(response, 400, { error: 'Informe o cartão, usuário e fechadura desta propriedade.' });
+        return true;
+      }
+      const result = await pool.query(`
+        insert into cards (identifier, user_name, type, door_id, status)
+        values ($1, $2, $3, $4, 'ativo') returning *
+      `, [body.identifier.trim(), body.userName.trim(), body.type || 'RFID', body.doorId]);
+      await logAction(account.id, 'create_card', body.identifier, 'app');
+      send(response, 201, result.rows[0]);
+      return true;
+    }
+    if (!body.name?.trim()) {
+      send(response, 400, { error: 'Informe o nome da fechadura.' });
+      return true;
+    }
+    const result = await pool.query(`
+      insert into doors (name, description, property_id)
+      values ($1, $2, $3) returning *
+    `, [body.name.trim(), body.description?.trim() || '', property.id]);
+    await logAction(account.id, 'create_door', body.name, 'app');
+    send(response, 201, result.rows[0]);
+    return true;
+  }
+
+  send(response, 405, { error: 'Método não permitido.' });
+  return true;
+}
+
 async function handleApi(request, response, url) {
   try {
 
@@ -351,7 +767,6 @@ async function handleApi(request, response, url) {
         lastSeenAt: result.rows[0].last_seen_at
       });
     }
-
     // ==========================================
     // AUTENTICAÃ‡ÃƒO DOS USUÃRIOS
     // ==========================================
@@ -376,12 +791,10 @@ async function handleApi(request, response, url) {
 
       const normalizedEmail =
         email.trim().toLowerCase();
-
       const existing = await pool.query(
         'select id from accounts where email = $1',
         [normalizedEmail]
       );
-
       if (existing.rowCount) {
         return send(response, 409, {
           error: 'Este e-mail jÃ¡ estÃ¡ cadastrado.'
@@ -491,7 +904,7 @@ async function handleApi(request, response, url) {
         .digest('hex');
 
       const deviceResult = await pool.query(`
-        SELECT d.id, d.door_id, doors.name AS door_name
+        SELECT d.id, d.door_id, d.property_id, doors.name AS door_name
         FROM public.devices d
         JOIN public.doors doors
           ON doors.id = d.door_id
@@ -522,29 +935,36 @@ async function handleApi(request, response, url) {
       const cardUid = body.cardUid.toUpperCase();
 
       const cardResult = await pool.query(`
-        SELECT id, user_name
-        FROM public.cards
+        SELECT cards.id, cards.user_name
+        FROM public.cards cards
+        JOIN public.doors doors
+          ON doors.id = cards.door_id
+         AND doors.property_id = $3
+        JOIN public.users users
+          ON users.property_id = doors.property_id
+         AND lower(trim(users.name)) = lower(trim(cards.user_name))
         WHERE upper(
-          regexp_replace(identifier, '[^0-9a-fA-F]', '', 'g')
+          regexp_replace(cards.identifier, '[^0-9a-fA-F]', '', 'g')
         ) = $1
-          AND door_id = $2
-          AND lower(status) = 'ativo'
+          AND cards.door_id = $2
+          AND lower(cards.status) = 'ativo'
         LIMIT 1
-      `, [cardUid, device.door_id]);
+      `, [cardUid, device.door_id, device.property_id]);
 
       const authorized = cardResult.rowCount > 0;
 
       await pool.query(`
         INSERT INTO public.access_logs
-          (user_name, card, door, type, status, source)
-        VALUES ($1, $2, $3, $4, $5, $6)
+          (user_name, card, door, type, status, source, door_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
       `, [
         authorized ? cardResult.rows[0].user_name : 'Desconhecido',
         cardUid,
         device.door_name,
         'RFID',
         authorized ? 'Permitido' : 'Negado',
-        'esp32'
+        'esp32',
+        device.door_id
       ]);
 
       return send(response, 200, {
@@ -559,6 +979,91 @@ async function handleApi(request, response, url) {
     );
 
     if (!account) return;
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/properties'
+    ) {
+      const body = await readBody(request);
+      if (!body.name?.trim()) {
+        return send(response, 400, { error: 'Informe o nome da propriedade.' });
+      }
+
+      const result = await pool.query(`
+        insert into properties (name, description, created_by)
+        values ($1, $2, $3)
+        returning id, name, description
+      `, [body.name.trim(), body.description?.trim() || null, account.id]);
+
+      await logAction(account.id, 'create_property', result.rows[0].name, 'app');
+      return send(response, 201, { ...result.rows[0], role: 'owner' });
+    }
+
+    if (await handlePropertyDataRoute(request, response, url, account)) {
+      return;
+    }
+
+    if (
+      request.method === 'GET' &&
+      url.pathname === '/api/properties'
+    ) {
+      const result = await pool.query(`
+        select properties.id, properties.name, properties.description,
+               case
+                 when properties.created_by = $1 then 'owner'
+                 else (
+                   select property_members.role
+                   from property_members
+                   where property_members.property_id = properties.id
+                     and property_members.account_id = $1
+                   order by property_members.id
+                   limit 1
+                 )
+               end as role
+        from properties
+        where properties.created_by = $1
+           or exists (
+             select 1
+             from property_members
+             where property_members.property_id = properties.id
+               and property_members.account_id = $1
+           )
+        order by properties.name
+      `, [account.id]);
+
+      return send(response, 200, result.rows);
+    }
+
+    if (
+      request.method === 'GET' &&
+      url.pathname === '/api/devices'
+    ) {
+      const property = await propertyForAccount(
+        account,
+        response,
+        url.searchParams.get('propertyId')
+      );
+      if (!property) return;
+
+      const result = await pool.query(`
+        select devices.id, devices.name, devices.model,
+               case
+                 when devices.status = 'disabled' then 'disabled'
+                 when devices.last_seen_at >= now() - interval '2 minutes' then 'online'
+                 else 'offline'
+               end as status,
+               devices.last_seen_at, devices.door_id,
+               doors.name as door_name
+        from devices
+        left join doors
+          on doors.id = devices.door_id
+         and doors.property_id = devices.property_id
+        where devices.property_id = $1
+        order by devices.name
+      `, [property.id]);
+
+      return send(response, 200, result.rows);
+    }
 
     // ==========================================
     // EDITAR E EXCLUIR REGISTROS

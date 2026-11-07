@@ -405,25 +405,11 @@ function abrirEdicao(type, id, cells) {
 
 function configurarPortas(root = document) {
   root.querySelectorAll('.btn-abrir-porta').forEach(button => {
-    if (button.dataset.configurado) return;
-    button.dataset.configurado = 'true';
-    button.addEventListener('click', async () => {
-      if (!button.dataset.card) {
-        alert('Esta porta ainda não possui um cartão vinculado.');
-        return;
-      }
-      const aberta = button.dataset.aberta === 'true';
-      button.dataset.aberta = String(!aberta);
-      button.classList.toggle('btn-success', aberta);
-      button.classList.toggle('btn-danger', !aberta);
-      button.innerHTML = `<i class="bi bi-${aberta ? 'unlock' : 'lock'}"></i> ${aberta ? 'Abrir' : 'Fechar'}`;
-      try {
-        await api('/api/accesses', { method: 'POST', body: JSON.stringify({ userName: currentAccount?.name || 'Usuário do sistema', card: button.dataset.card, door: button.dataset.door, type: 'Porta', status: aberta ? 'Fechado' : 'Permitido', source: 'site' }) });
-        await carregarDados();
-      } catch (error) {
-        alert(error.message);
-      }
-    });
+    button.disabled = true;
+    button.classList.remove('btn-success', 'btn-danger');
+    button.classList.add('btn-secondary');
+    button.title = 'Abertura remota ainda não está habilitada';
+    button.innerHTML = '<i class="bi bi-lock"></i> Indisponível';
   });
   root.querySelectorAll('#portas .btn-outline-primary-lockcard').forEach(button => {
     if (button.dataset.edicaoConfigurada) return;
