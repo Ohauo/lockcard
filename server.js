@@ -11,7 +11,7 @@ const port = Number(process.env.PORT || 3000);
 const root = __dirname;
 
 if (!process.env.DATABASE_URL) {
-  throw new Error('DATABASE_URL não foi configurada no arquivo .env.');
+  throw new Error('DATABASE_URL nÃ£o foi configurada no arquivo .env.');
 }
 
 const pool = new Pool({
@@ -75,7 +75,7 @@ async function initializeDatabase() {
     );
   `);
 
-  // Preparação da autenticação dos dispositivos ESP32.
+  // PreparaÃ§Ã£o da autenticaÃ§Ã£o dos dispositivos ESP32.
   await pool.query(`
     alter table public.devices
     add column if not exists token_hash text
@@ -137,9 +137,9 @@ async function initializeDatabase() {
         'I9:J0:K1:L2'
       )
       or user_name in (
-        'Usuário 1',
-        'Usuário 2',
-        'Usuário 3'
+        'UsuÃ¡rio 1',
+        'UsuÃ¡rio 2',
+        'UsuÃ¡rio 3'
       )
     `);
 
@@ -165,7 +165,7 @@ async function initializeDatabase() {
       where name in (
         'Porta Principal',
         'Academia',
-        'Sala de Reunião'
+        'Sala de ReuniÃ£o'
       )
     `);
 
@@ -218,7 +218,7 @@ function readBody(request) {
       try {
         resolve(body ? JSON.parse(body) : {});
       } catch {
-        reject(new Error('JSON inválido'));
+        reject(new Error('JSON invÃ¡lido'));
       }
     });
 
@@ -279,7 +279,7 @@ async function requireAccount(request, response) {
 
   if (!account) {
     send(response, 401, {
-      error: 'Faça login para continuar.'
+      error: 'FaÃ§a login para continuar.'
     });
   }
 
@@ -304,7 +304,7 @@ async function handleApi(request, response, url) {
   try {
 
     // ==========================================
-    // COMUNICAÇÃO DO ESP32 COM O LOCKCARD
+    // COMUNICAÃ‡ÃƒO DO ESP32 COM O LOCKCARD
     // ==========================================
 
     if (
@@ -319,12 +319,12 @@ async function handleApi(request, response, url) {
 
       if (!match) {
         return send(response, 401, {
-          error: 'Credencial do dispositivo ausente ou inválida.'
+          error: 'Credencial do dispositivo ausente ou invÃ¡lida.'
         });
       }
 
-      // O token original não fica salvo no banco.
-      // Apenas seu hash SHA-256 é armazenado.
+      // O token original nÃ£o fica salvo no banco.
+      // Apenas seu hash SHA-256 Ã© armazenado.
       const tokenHash = crypto
         .createHash('sha256')
         .update(match[1])
@@ -341,7 +341,7 @@ async function handleApi(request, response, url) {
 
       if (!result.rowCount) {
         return send(response, 401, {
-          error: 'Dispositivo não autorizado.'
+          error: 'Dispositivo nÃ£o autorizado.'
         });
       }
 
@@ -353,7 +353,7 @@ async function handleApi(request, response, url) {
     }
 
     // ==========================================
-    // AUTENTICAÇÃO DOS USUÁRIOS
+    // AUTENTICAÃ‡ÃƒO DOS USUÃRIOS
     // ==========================================
 
     if (
@@ -384,7 +384,7 @@ async function handleApi(request, response, url) {
 
       if (existing.rowCount) {
         return send(response, 409, {
-          error: 'Este e-mail já está cadastrado.'
+          error: 'Este e-mail jÃ¡ estÃ¡ cadastrado.'
         });
       }
 
@@ -431,7 +431,7 @@ async function handleApi(request, response, url) {
         )
       ) {
         return send(response, 401, {
-          error: 'E-mail ou senha inválidos.'
+          error: 'E-mail ou senha invÃ¡lidos.'
         });
       }
 
@@ -471,6 +471,88 @@ async function handleApi(request, response, url) {
       });
     }
 
+    // VERIFICACAO DE CARTAO RFID
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/devices/check-card'
+    ) {
+      const authorization = request.headers.authorization || '';
+      const match = /^Bearer ([a-f0-9]{64})$/i.exec(authorization);
+
+      if (!match) {
+        return send(response, 401, {
+          error: 'Credencial do dispositivo invalida.'
+        });
+      }
+
+      const tokenHash = crypto
+        .createHash('sha256')
+        .update(match[1])
+        .digest('hex');
+
+      const deviceResult = await pool.query(`
+        SELECT d.id, d.door_id, doors.name AS door_name
+        FROM public.devices d
+        JOIN public.doors doors
+          ON doors.id = d.door_id
+         AND doors.property_id = d.property_id
+        WHERE d.token_hash = $1
+          AND d.status <> 'disabled'
+        LIMIT 1
+      `, [tokenHash]);
+
+      if (!deviceResult.rowCount) {
+        return send(response, 401, {
+          error: 'Dispositivo nao autorizado.'
+        });
+      }
+
+      const body = await readBody(request);
+
+      if (
+        typeof body.cardUid !== 'string' ||
+        !/^[0-9a-fA-F]{8,20}$/.test(body.cardUid)
+      ) {
+        return send(response, 400, {
+          error: 'UID do cartao invalido.'
+        });
+      }
+
+      const device = deviceResult.rows[0];
+      const cardUid = body.cardUid.toUpperCase();
+
+      const cardResult = await pool.query(`
+        SELECT id, user_name
+        FROM public.cards
+        WHERE upper(
+          regexp_replace(identifier, '[^0-9a-fA-F]', '', 'g')
+        ) = $1
+          AND door_id = $2
+          AND lower(status) = 'ativo'
+        LIMIT 1
+      `, [cardUid, device.door_id]);
+
+      const authorized = cardResult.rowCount > 0;
+
+      await pool.query(`
+        INSERT INTO public.access_logs
+          (user_name, card, door, type, status, source)
+        VALUES ($1, $2, $3, $4, $5, $6)
+      `, [
+        authorized ? cardResult.rows[0].user_name : 'Desconhecido',
+        cardUid,
+        device.door_name,
+        'RFID',
+        authorized ? 'Permitido' : 'Negado',
+        'esp32'
+      ]);
+
+      return send(response, 200, {
+        authorized,
+        action: authorized ? 'unlock' : 'deny',
+        durationMs: authorized ? 3000 : 0
+      });
+    }
     const account = await requireAccount(
       request,
       response
@@ -547,7 +629,7 @@ async function handleApi(request, response, url) {
 
       if (!result.rowCount) {
         return send(response, 404, {
-          error: 'Registro não encontrado.'
+          error: 'Registro nÃ£o encontrado.'
         });
       }
 
@@ -573,7 +655,7 @@ async function handleApi(request, response, url) {
 
       if (!result.rowCount) {
         return send(response, 404, {
-          error: 'Registro não encontrado.'
+          error: 'Registro nÃ£o encontrado.'
         });
       }
 
@@ -587,7 +669,7 @@ async function handleApi(request, response, url) {
     }
 
     // ==========================================
-    // USUÁRIOS
+    // USUÃRIOS
     // ==========================================
 
     if (
@@ -632,7 +714,7 @@ async function handleApi(request, response, url) {
     }
 
     // ==========================================
-    // CARTÕES RFID
+    // CARTÃ•ES RFID
     // ==========================================
 
     if (
@@ -661,7 +743,7 @@ async function handleApi(request, response, url) {
 
       if (!body.doorId) {
         return send(response, 400, {
-          error: 'Vincule o cartão a uma porta antes de salvar.'
+          error: 'Vincule o cartÃ£o a uma porta antes de salvar.'
         });
       }
 
@@ -672,7 +754,7 @@ async function handleApi(request, response, url) {
 
       if (!door.rowCount) {
         return send(response, 400, {
-          error: 'A porta selecionada não existe.'
+          error: 'A porta selecionada nÃ£o existe.'
         });
       }
 
@@ -769,7 +851,7 @@ async function handleApi(request, response, url) {
 
         if (!linkedCard.rowCount) {
           return send(response, 403, {
-            error: 'Este cartão não está vinculado a esta porta.'
+            error: 'Este cartÃ£o nÃ£o estÃ¡ vinculado a esta porta.'
           });
         }
       }
@@ -826,7 +908,7 @@ async function handleApi(request, response, url) {
 
       if (!body.action) {
         return send(response, 400, {
-          error: 'A ação do evento é obrigatória.'
+          error: 'A aÃ§Ã£o do evento Ã© obrigatÃ³ria.'
         });
       }
 
@@ -841,7 +923,7 @@ async function handleApi(request, response, url) {
     }
 
     // ==========================================
-    // RELATÓRIOS
+    // RELATÃ“RIOS
     // ==========================================
 
     if (
@@ -977,14 +1059,14 @@ async function handleApi(request, response, url) {
     }
 
     return send(response, 404, {
-      error: 'Rota não encontrada.'
+      error: 'Rota nÃ£o encontrada.'
     });
 
   } catch (error) {
     const message =
       error.code === '23505'
-        ? 'Este registro já existe.'
-        : 'Não foi possível concluir a operação.';
+        ? 'Este registro jÃ¡ existe.'
+        : 'NÃ£o foi possÃ­vel concluir a operaÃ§Ã£o.';
 
     console.error(error.message);
 
@@ -995,7 +1077,7 @@ async function handleApi(request, response, url) {
 }
 
 // ==========================================
-// ARQUIVOS ESTÁTICOS DO SITE
+// ARQUIVOS ESTÃTICOS DO SITE
 // ==========================================
 
 function serveStatic(request, response, url) {
@@ -1025,7 +1107,7 @@ function serveStatic(request, response, url) {
 
   const segments = requested.split('/');
 
-  // Impede a exposição de arquivos internos.
+  // Impede a exposiÃ§Ã£o de arquivos internos.
   if (
     segments.some(segment => segment.startsWith('.')) ||
     path.basename(requested).toLowerCase() === 'server.js' ||
@@ -1034,7 +1116,7 @@ function serveStatic(request, response, url) {
     )
   ) {
     return send(response, 404, {
-      error: 'Arquivo não encontrado.'
+      error: 'Arquivo nÃ£o encontrado.'
     });
   }
 
@@ -1044,7 +1126,7 @@ function serveStatic(request, response, url) {
     fs.statSync(filePath).isDirectory()
   ) {
     return send(response, 404, {
-      error: 'Arquivo não encontrado.'
+      error: 'Arquivo nÃ£o encontrado.'
     });
   }
 
@@ -1064,7 +1146,7 @@ function serveStatic(request, response, url) {
 }
 
 // ==========================================
-// INICIALIZAÇÃO DO SERVIDOR
+// INICIALIZAÃ‡ÃƒO DO SERVIDOR
 // ==========================================
 
 initializeDatabase()
@@ -1084,18 +1166,18 @@ initializeDatabase()
       }
 
       send(response, 405, {
-        error: 'Método não permitido.'
+        error: 'MÃ©todo nÃ£o permitido.'
       });
 
     }).listen(port, () => {
       console.log(
-        `LockCard disponível em http://localhost:${port}`
+        `LockCard disponÃ­vel em http://localhost:${port}`
       );
     });
   })
   .catch(error => {
     console.error(
-      'Não foi possível conectar ao Supabase:',
+      'NÃ£o foi possÃ­vel conectar ao Supabase:',
       error.message
     );
 
