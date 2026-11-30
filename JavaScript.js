@@ -210,38 +210,281 @@ async function atualizarAplicacao() {
   await Promise.all([carregarDados(), carregarRelatorios()]);
 }
 
+const STATUS_PRESENTATION = {
+  ativo: { label: 'Ativo', className: 'status-ativo' },
+  inativo: { label: 'Inativo', className: 'status-inativo' }
+};
+
+const CARD_TYPE_PRESENTATION = {
+  rfid: 'RFID',
+  nfc: 'NFC'
+};
+
+function criarElemento(tagName, classNames = []) {
+  const element = document.createElement(tagName);
+  if (classNames.length) element.classList.add(...classNames);
+  return element;
+}
+
+function criarCelula(valor) {
+  const cell = criarElemento('td');
+  cell.textContent = String(valor ?? '');
+  return cell;
+}
+
+function criarBadgeStatus(status) {
+  const key = String(status ?? '').trim().toLowerCase();
+  const presentation = Object.prototype.hasOwnProperty.call(STATUS_PRESENTATION, key)
+    ? STATUS_PRESENTATION[key]
+    : null;
+  const badge = criarElemento('span', [
+    'status-badge',
+    presentation?.className ?? 'status-desconhecido'
+  ]);
+  badge.textContent = presentation?.label ?? 'Status desconhecido';
+  return badge;
+}
+
+function apresentarTipoCartao(type) {
+  const key = String(type ?? '').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(CARD_TYPE_PRESENTATION, key)
+    ? CARD_TYPE_PRESENTATION[key]
+    : 'Tipo desconhecido';
+}
+
+function valorTipoCartaoPermitido(type) {
+  const key = String(type ?? '').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(CARD_TYPE_PRESENTATION, key)
+    ? CARD_TYPE_PRESENTATION[key]
+    : '';
+}
+
+function criarBotaoAcao(classNames, iconClass, label) {
+  const button = criarElemento('button', classNames);
+  button.type = 'button';
+  button.setAttribute('aria-label', label);
+
+  const icon = criarElemento('i', iconClass);
+  button.append(icon);
+  return button;
+}
+
+function criarCelulaAcoes() {
+  const cell = criarElemento('td');
+  cell.append(
+    criarBotaoAcao(
+      ['btn', 'btn-sm', 'btn-outline-primary-lockcard', 'me-1'],
+      ['bi', 'bi-pencil'],
+      'Editar'
+    ),
+    criarBotaoAcao(
+      ['btn', 'btn-sm', 'btn-outline-danger'],
+      ['bi', 'bi-trash'],
+      'Excluir'
+    )
+  );
+  return cell;
+}
+
+function criarLinhaUsuario(user) {
+  const row = criarElemento('tr');
+  row.dataset.id = String(user.id ?? '');
+  row.append(
+    criarCelula(user.id),
+    criarCelula(user.name),
+    criarCelula(user.email),
+    criarCelula(user.phone)
+  );
+
+  const statusCell = criarElemento('td');
+  statusCell.append(criarBadgeStatus(user.status));
+  row.append(statusCell, criarCelulaAcoes());
+  return row;
+}
+
+function criarLinhaCartao(card, dateLabel = new Date(card.created_at).toLocaleDateString('pt-BR')) {
+  const row = criarElemento('tr');
+  row.dataset.id = String(card.id ?? '');
+  row.append(
+    criarCelula(card.identifier),
+    criarCelula(card.user_name),
+    criarCelula(apresentarTipoCartao(card.type)),
+    criarCelula(card.door_name || 'Sem porta'),
+    criarCelula(dateLabel)
+  );
+
+  const statusCell = criarElemento('td');
+  statusCell.append(criarBadgeStatus(card.status));
+  row.append(statusCell, criarCelulaAcoes());
+  return row;
+}
+
+function adicionarLinhaUsuario(user) {
+  document.getElementById('tabelaUsuarios')?.append(criarLinhaUsuario(user));
+}
+
+function adicionarLinhaCartao(card, dateLabel) {
+  document.getElementById('tabelaCartoes')?.append(criarLinhaCartao(card, dateLabel));
+}
+
 function renderizarUsuarios(users) {
   const tbody = document.getElementById('tabelaUsuarios');
   if (!tbody) return;
-  tbody.innerHTML = users.map(user => `<tr data-id="${user.id}"><td>${user.id}</td><td>${escapeHtml(user.name)}</td><td>${escapeHtml(user.email)}</td><td>${escapeHtml(user.phone)}</td><td><span class="status-badge status-${user.status}">${user.status === 'ativo' ? 'Ativo' : 'Inativo'}</span></td><td><button class="btn btn-sm btn-outline-primary-lockcard me-1" type="button"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-outline-danger" type="button"><i class="bi bi-trash"></i></button></td></tr>`).join('');
+  tbody.replaceChildren();
+  users.forEach(user => tbody.append(criarLinhaUsuario(user)));
   document.getElementById('totalUsuarios').textContent = users.length;
 }
 
 function renderizarCartoes(cards) {
   const tbody = document.getElementById('tabelaCartoes');
   if (!tbody) return;
-  tbody.innerHTML = cards.map(card => `<tr data-id="${card.id}"><td>${escapeHtml(card.identifier)}</td><td>${escapeHtml(card.user_name)}</td><td>${escapeHtml(card.type)}</td><td>${escapeHtml(card.door_name || 'Sem porta')}</td><td>${new Date(card.created_at).toLocaleDateString('pt-BR')}</td><td><span class="status-badge status-${card.status}">${card.status === 'ativo' ? 'Ativo' : 'Inativo'}</span></td><td><button class="btn btn-sm btn-outline-primary-lockcard me-1" type="button"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-outline-danger" type="button"><i class="bi bi-trash"></i></button></td></tr>`).join('');
+  tbody.replaceChildren();
+  cards.forEach(card => tbody.append(criarLinhaCartao(card)));
   document.getElementById('totalCartoes').textContent = cards.length;
 }
 
 function renderizarPortas(doors, cards) {
   document.getElementById('totalPortas').textContent = doors.length;
   const grid = document.querySelector('#portas .row.g-4');
-  if (grid) grid.innerHTML = doors.map(door => {
-    const linkedCard = cards.find(card => card.door_id === door.id);
-    return `<div class="col-md-4" data-id="${door.id}"><div class="card custom-card text-center"><div class="card-body"><div class="door-icon"><i class="bi bi-door-open"></i></div><h4 class="mt-3">${escapeHtml(door.name)}</h4><p class="text-muted">${escapeHtml(door.description)}</p><small class="text-muted d-block mb-3">${linkedCard ? `Cartão: ${escapeHtml(linkedCard.identifier)}` : 'Nenhum cartão vinculado'}</small><div class="d-flex justify-content-center gap-2"><button class="btn btn-sm btn-success btn-abrir-porta" type="button" data-door="${escapeHtml(door.name)}" data-card="${linkedCard ? escapeHtml(linkedCard.identifier) : ''}"><i class="bi bi-unlock"></i> Abrir</button><button class="btn btn-sm btn-outline-primary-lockcard" type="button"><i class="bi bi-pencil"></i> Editar</button></div></div></div></div>`;
-  }).join('');
-  const options = doors.map(door => `<option value="${door.id}">${escapeHtml(door.name)}</option>`).join('');
+  if (grid) {
+    grid.replaceChildren();
+    doors.forEach(door => {
+      const linkedCard = cards.find(card => card.door_id === door.id);
+
+      const colDiv = document.createElement('div');
+      colDiv.className = 'col-md-4';
+      colDiv.dataset.id = door.id;
+
+      const cardDiv = document.createElement('div');
+      cardDiv.className = 'card custom-card text-center';
+
+      const cardBody = document.createElement('div');
+      cardBody.className = 'card-body';
+
+      const doorIcon = document.createElement('div');
+      doorIcon.className = 'door-icon';
+      const iconOpen = document.createElement('i');
+      iconOpen.className = 'bi bi-door-open';
+      doorIcon.append(iconOpen);
+
+      const h4 = document.createElement('h4');
+      h4.className = 'mt-3';
+      h4.textContent = door.name;
+
+      const p = document.createElement('p');
+      p.className = 'text-muted';
+      p.textContent = door.description;
+
+      const small = document.createElement('small');
+      small.className = 'text-muted d-block mb-3';
+      small.textContent = linkedCard ? `Cartão: ${linkedCard.identifier}` : 'Nenhum cartão vinculado';
+
+      const btnFlex = document.createElement('div');
+      btnFlex.className = 'd-flex justify-content-center gap-2';
+
+      const btnAbrir = document.createElement('button');
+      btnAbrir.className = 'btn btn-sm btn-success btn-abrir-porta';
+      btnAbrir.type = 'button';
+      btnAbrir.dataset.door = door.name;
+      btnAbrir.dataset.card = linkedCard ? linkedCard.identifier : '';
+      const iconUnlock = document.createElement('i');
+      iconUnlock.className = 'bi bi-unlock';
+      btnAbrir.append(iconUnlock, document.createTextNode(' Abrir'));
+
+      const btnEditar = document.createElement('button');
+      btnEditar.className = 'btn btn-sm btn-outline-primary-lockcard';
+      btnEditar.type = 'button';
+      const iconPencil = document.createElement('i');
+      iconPencil.className = 'bi bi-pencil';
+      btnEditar.append(iconPencil, document.createTextNode(' Editar'));
+
+      btnFlex.append(btnAbrir, btnEditar);
+      cardBody.append(doorIcon, h4, p, small, btnFlex);
+      cardDiv.append(cardBody);
+      colDiv.append(cardDiv);
+      grid.append(colDiv);
+    });
+  }
+
   const selects = [document.getElementById('cartaoPorta'), document.getElementById('edicaoPorta')];
-  selects.forEach(select => { if (select) select.innerHTML = `<option value="">Selecione uma porta</option>${options}`; });
+  selects.forEach(select => {
+    if (select) {
+      select.replaceChildren();
+      const defaultOpt = document.createElement('option');
+      defaultOpt.value = '';
+      defaultOpt.textContent = 'Selecione uma porta';
+      select.append(defaultOpt);
+      doors.forEach(door => {
+        const opt = document.createElement('option');
+        opt.value = door.id;
+        opt.textContent = door.name;
+        select.append(opt);
+      });
+    }
+  });
   configurarPortas(document);
 }
 
 function renderizarAcessos(accesses) {
   const tbody = document.getElementById('tabelaAcessos');
   const recent = document.getElementById('ultimosAcessos');
-  if (tbody) tbody.innerHTML = accesses.map(access => `<tr><td>${formatarData(access.created_at)}</td><td>${escapeHtml(access.user_name)}</td><td>${escapeHtml(access.card)}</td><td>${escapeHtml(access.door)}</td><td>${escapeHtml(access.type)}</td><td><span class="badge ${access.status === 'Permitido' ? 'bg-success' : 'bg-danger'}">${escapeHtml(access.status)}</span></td></tr>`).join('');
-  if (recent) recent.innerHTML = accesses.slice(0, 5).map(access => `<div class="list-group-item d-flex justify-content-between align-items-center"><div><strong>${escapeHtml(access.user_name)}</strong><br><small class="text-muted">${escapeHtml(access.door)} - ${formatarHora(access.created_at)}</small></div><span class="badge ${access.status === 'Permitido' ? 'bg-success' : 'bg-danger'}">${escapeHtml(access.status)}</span></div>`).join('');
+
+  if (tbody) {
+    tbody.replaceChildren();
+    accesses.forEach(access => {
+      const tr = document.createElement('tr');
+
+      const tdDate = document.createElement('td');
+      tdDate.textContent = formatarData(access.created_at);
+
+      const tdUser = document.createElement('td');
+      tdUser.textContent = access.user_name;
+
+      const tdCard = document.createElement('td');
+      tdCard.textContent = access.card;
+
+      const tdDoor = document.createElement('td');
+      tdDoor.textContent = access.door;
+
+      const tdType = document.createElement('td');
+      tdType.textContent = access.type;
+
+      const tdStatus = document.createElement('td');
+      const badge = document.createElement('span');
+      badge.className = `badge ${access.status === 'Permitido' ? 'bg-success' : 'bg-danger'}`;
+      badge.textContent = access.status;
+      tdStatus.append(badge);
+
+      tr.append(tdDate, tdUser, tdCard, tdDoor, tdType, tdStatus);
+      tbody.append(tr);
+    });
+  }
+
+  if (recent) {
+    recent.replaceChildren();
+    accesses.slice(0, 5).forEach(access => {
+      const item = document.createElement('div');
+      item.className = 'list-group-item d-flex justify-content-between align-items-center';
+
+      const divInfo = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = access.user_name;
+      const br = document.createElement('br');
+      const small = document.createElement('small');
+      small.className = 'text-muted';
+      small.textContent = `${access.door} - ${formatarHora(access.created_at)}`;
+
+      divInfo.append(strong, br, small);
+
+      const badge = document.createElement('span');
+      badge.className = `badge ${access.status === 'Permitido' ? 'bg-success' : 'bg-danger'}`;
+      badge.textContent = access.status;
+
+      item.append(divInfo, badge);
+      recent.append(item);
+    });
+  }
+
   document.getElementById('totalAcessos').textContent = accesses.length;
 }
 
@@ -293,7 +536,13 @@ function configurarFormularios() {
     let saved;
     try { saved = await api('/api/users', { method: 'POST', body: JSON.stringify({ name: nome, email, phone: telefone, status }) }); }
     catch (error) { alert(error.message); return; }
-    adicionarLinha('usuarios', saved.id, `<td>${escapeHtml(nome)}</td><td>${escapeHtml(email)}</td><td>${escapeHtml(telefone)}</td><td><span class="status-badge status-${status}">${status === 'ativo' ? 'Ativo' : 'Inativo'}</span></td>`);
+    adicionarLinhaUsuario({
+      id: saved.id,
+      name: nome,
+      email,
+      phone: telefone,
+      status
+    });
     fecharModal(form);
   });
 
@@ -308,7 +557,15 @@ function configurarFormularios() {
     let saved;
     try { saved = await api('/api/cards', { method: 'POST', body: JSON.stringify({ identifier: id, userName: usuario, type: tipo, doorId: portaId }) }); }
     catch (error) { alert(error.message); return; }
-    adicionarLinha('cartoes', saved.id, `<td>${escapeHtml(id)}</td><td>${escapeHtml(usuario)}</td><td>${tipo}</td><td>${new Date().toLocaleDateString('pt-BR')}</td><td><span class="status-badge status-ativo">Ativo</span></td>`);
+    const portaSelecionada = form.querySelector('#cartaoPorta');
+    adicionarLinhaCartao({
+      id: saved.id,
+      identifier: id,
+      user_name: usuario,
+      type: tipo,
+      door_name: portaSelecionada.selectedOptions[0]?.textContent ?? 'Sem porta',
+      status: 'ativo'
+    }, new Date().toLocaleDateString('pt-BR'));
     fecharModal(form);
   });
 
@@ -321,10 +578,52 @@ function configurarFormularios() {
     let saved;
     try { saved = await api('/api/doors', { method: 'POST', body: JSON.stringify({ name: nome, description: descricao }) }); }
     catch (error) { alert(error.message); return; }
+
     const porta = document.createElement('div');
     porta.className = 'col-md-4';
     porta.dataset.id = saved.id;
-    porta.innerHTML = `<div class="card custom-card text-center"><div class="card-body"><div class="door-icon"><i class="bi bi-door-open"></i></div><h4 class="mt-3">${escapeHtml(nome)}</h4><p class="text-muted">${escapeHtml(descricao)}</p><div class="d-flex justify-content-center gap-2"><button class="btn btn-sm btn-success btn-abrir-porta" type="button" data-door="${escapeHtml(nome)}"><i class="bi bi-unlock"></i> Abrir</button><button class="btn btn-sm btn-outline-primary-lockcard" type="button">Editar</button></div></div></div>`;
+
+    const cardDiv = document.createElement('div');
+    cardDiv.className = 'card custom-card text-center';
+
+    const cardBody = document.createElement('div');
+    cardBody.className = 'card-body';
+
+    const doorIcon = document.createElement('div');
+    doorIcon.className = 'door-icon';
+    const iconOpen = document.createElement('i');
+    iconOpen.className = 'bi bi-door-open';
+    doorIcon.append(iconOpen);
+
+    const h4 = document.createElement('h4');
+    h4.className = 'mt-3';
+    h4.textContent = nome;
+
+    const p = document.createElement('p');
+    p.className = 'text-muted';
+    p.textContent = descricao;
+
+    const btnFlex = document.createElement('div');
+    btnFlex.className = 'd-flex justify-content-center gap-2';
+
+    const btnAbrir = document.createElement('button');
+    btnAbrir.className = 'btn btn-sm btn-success btn-abrir-porta';
+    btnAbrir.type = 'button';
+    btnAbrir.dataset.door = nome;
+    const iconUnlock = document.createElement('i');
+    iconUnlock.className = 'bi bi-unlock';
+    btnAbrir.append(iconUnlock, document.createTextNode(' Abrir'));
+
+    const btnEditar = document.createElement('button');
+    btnEditar.className = 'btn btn-sm btn-outline-primary-lockcard';
+    btnEditar.type = 'button';
+    btnEditar.textContent = 'Editar';
+
+    btnFlex.append(btnAbrir, btnEditar);
+    cardBody.append(doorIcon, h4, p, btnFlex);
+    cardDiv.append(cardBody);
+    porta.append(cardDiv);
+
     document.querySelector('#portas .row.g-4')?.appendChild(porta);
     configurarPortas(porta);
     fecharModal(form);
@@ -357,17 +656,43 @@ function configurarEdicaoModal() {
     const form = event.currentTarget;
     const type = form.querySelector('#edicaoTipo').value;
     const id = form.querySelector('#edicaoId').value;
+    const status = form.querySelector('#edicaoStatus').value;
+    const errorContainer = document.getElementById('edicaoErro');
+
+    if (errorContainer) errorContainer.textContent = '';
+
+    if (type === 'users' || type === 'cards') {
+      if (!['ativo', 'inativo'].includes(status)) {
+        if (errorContainer) errorContainer.textContent = 'Selecione um status válido (Ativo ou Inativo).';
+        return;
+      }
+    } else {
+      if (!['aberta', 'fechada'].includes(status)) {
+        if (errorContainer) errorContainer.textContent = 'Selecione um status válido (Aberta ou Fechada).';
+        return;
+      }
+    }
+
+    let cardType = '';
+    if (type === 'cards') {
+      cardType = form.querySelector('#edicaoTipoCartao').value;
+      if (!['RFID', 'NFC'].includes(cardType)) {
+        if (errorContainer) errorContainer.textContent = 'Selecione um tipo de cartão válido (RFID ou NFC).';
+        return;
+      }
+    }
+
     const payload = type === 'users'
-      ? { name: form.querySelector('#edicaoNome').value.trim(), email: form.querySelector('#edicaoEmail').value.trim(), phone: form.querySelector('#edicaoTelefone').value.trim(), status: form.querySelector('#edicaoStatus').value }
+      ? { name: form.querySelector('#edicaoNome').value.trim(), email: form.querySelector('#edicaoEmail').value.trim(), phone: form.querySelector('#edicaoTelefone').value.trim(), status }
       : type === 'cards'
-        ? { identifier: form.querySelector('#edicaoIdentificador').value.trim(), userName: form.querySelector('#edicaoUsuario').value.trim(), type: form.querySelector('#edicaoTipoCartao').value, doorId: form.querySelector('#edicaoPorta').value, status: form.querySelector('#edicaoStatus').value }
-        : { name: form.querySelector('#edicaoNome').value.trim(), description: form.querySelector('#edicaoDescricao').value.trim(), status: form.querySelector('#edicaoStatus').value };
+        ? { identifier: form.querySelector('#edicaoIdentificador').value.trim(), userName: form.querySelector('#edicaoUsuario').value.trim(), type: cardType, doorId: form.querySelector('#edicaoPorta').value, status }
+        : { name: form.querySelector('#edicaoNome').value.trim(), description: form.querySelector('#edicaoDescricao').value.trim(), status };
     try {
       await api(`/api/${type}/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
       bootstrap.Modal.getOrCreateInstance(document.getElementById('modalEdicao')).hide();
       await carregarDados();
     } catch (error) {
-      document.getElementById('edicaoErro').textContent = error.message;
+      if (errorContainer) errorContainer.textContent = error.message;
     }
   });
 }
@@ -391,7 +716,7 @@ function abrirEdicao(type, id, cells) {
     ['edicaoIdentificadorGrupo', 'edicaoUsuarioGrupo', 'edicaoTipoCartaoGrupo', 'edicaoPortaGrupo'].forEach(group => { document.getElementById(group).hidden = false; });
     form.querySelector('#edicaoIdentificador').value = cells[0].textContent.trim();
     form.querySelector('#edicaoUsuario').value = cells[1].textContent.trim();
-    form.querySelector('#edicaoTipoCartao').value = cells[2].textContent.trim();
+    form.querySelector('#edicaoTipoCartao').value = valorTipoCartaoPermitido(cells[2].textContent);
     form.querySelector('#edicaoPorta').value = [...form.querySelector('#edicaoPorta').options].find(option => option.textContent.trim() === cells[3].textContent.trim())?.value || '';
     form.querySelector('#edicaoStatus').value = cells[5].textContent.trim().toLowerCase();
   } else {
@@ -409,7 +734,9 @@ function configurarPortas(root = document) {
     button.classList.remove('btn-success', 'btn-danger');
     button.classList.add('btn-secondary');
     button.title = 'Abertura remota ainda não está habilitada';
-    button.innerHTML = '<i class="bi bi-lock"></i> Indisponível';
+    const icon = document.createElement('i');
+    icon.className = 'bi bi-lock';
+    button.replaceChildren(icon, document.createTextNode(' Indisponível'));
   });
   root.querySelectorAll('#portas .btn-outline-primary-lockcard').forEach(button => {
     if (button.dataset.edicaoConfigurada) return;
@@ -423,15 +750,6 @@ function configurarPortas(root = document) {
       abrirEdicao('doors', id, [title, description]);
     });
   });
-}
-
-function adicionarLinha(sectionId, id, cells) {
-  const tbody = document.querySelector(`#${sectionId} tbody`);
-  if (!tbody) return;
-  const row = document.createElement('tr');
-  row.dataset.id = id;
-  row.innerHTML = `<td>${id}</td>${cells}<td><button class="btn btn-sm btn-outline-primary-lockcard me-1" type="button"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-outline-danger" type="button"><i class="bi bi-trash"></i></button></td>`;
-  tbody.appendChild(row);
 }
 
 function fecharModal(form) {
