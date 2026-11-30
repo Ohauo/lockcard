@@ -485,7 +485,11 @@
              <p class="text-muted">Controle e monitore todas as portas do sistema</p>
            </div>
           
-           <div class="d-flex justify-content-between align-items-center mb-4">
+           <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
+             <div>
+               <label class="form-label mb-1" for="propertySelector">Propriedade</label>
+               <select id="propertySelector" class="form-select"></select>
+             </div>
              <button class="btn btn-primary-lockcard" data-bs-toggle="modal" data-bs-target="#modalPorta">
                <i class="bi bi-plus-circle"></i> Nova Porta
              </button>
@@ -694,6 +698,10 @@
              <label class="form-label" for="portaDescricao">Descrição</label>
              <input id="portaDescricao" type="text" class="form-control" required>
            </div>
+           <div class="mb-3">
+             <label class="form-label" for="portaDispositivo">ESP32 responsável</label>
+             <select id="portaDispositivo" class="form-select"></select>
+           </div>
          </form>
        </div>
        <div class="modal-footer">
@@ -745,6 +753,10 @@
            <div id="edicaoDescricaoGrupo" class="mb-3">
              <label class="form-label" for="edicaoDescricao">Descrição</label>
              <input id="edicaoDescricao" class="form-control">
+           </div>
+           <div id="edicaoDispositivoGrupo" class="mb-3" hidden>
+             <label class="form-label" for="edicaoDispositivo">ESP32 responsável</label>
+             <select id="edicaoDispositivo" class="form-select"></select>
            </div>
            <div class="mb-3">
              <label class="form-label" for="edicaoStatus">Status</label>
