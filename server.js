@@ -353,9 +353,10 @@ async function logAction(
   accountId,
   action,
   details = '',
-  source = 'site'
+  source = 'site',
+  executor = pool
 ) {
-  await pool.query(
+  await executor.query(
     `insert into audit_logs
      (account_id, action, details, source)
      values ($1, $2, $3, $4)`,
@@ -424,6 +425,65 @@ async function propertyForAccount(
   }
 
   return property;
+}
+
+function associationError(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+async function setDoorDevice(client, propertyId, doorId, deviceId) {
+  const door = await client.query(
+    'select id from doors where id = $1 and property_id = $2 for update',
+    [doorId, propertyId]
+  );
+  if (!door.rowCount) {
+    throw associationError(404, 'Porta não encontrada nesta propriedade.');
+  }
+
+  if (deviceId === null) {
+    await client.query(
+      'update public.devices set door_id = null where property_id = $1 and door_id = $2',
+      [propertyId, doorId]
+    );
+    return;
+  }
+
+  if (!/^\d+$/.test(String(deviceId))) {
+    throw associationError(400, 'Selecione um dispositivo válido.');
+  }
+
+  const device = await client.query(`
+    select id, door_id
+    from public.devices
+    where id = $1 and property_id = $2
+    for update
+  `, [deviceId, propertyId]);
+  if (!device.rowCount) {
+    throw associationError(400, 'O dispositivo não pertence a esta propriedade.');
+  }
+
+  if (device.rows[0].door_id !== null &&
+      String(device.rows[0].door_id) !== String(doorId)) {
+    throw associationError(409, 'Desassocie o dispositivo da outra porta antes de vinculá-lo.');
+  }
+
+  const occupied = await client.query(`
+    select id
+    from public.devices
+    where property_id = $1 and door_id = $2 and id <> $3
+    limit 1
+    for update
+  `, [propertyId, doorId, deviceId]);
+  if (occupied.rowCount) {
+    throw associationError(409, 'Desassocie o dispositivo atual desta porta antes de vinculá-la a outro.');
+  }
+
+  await client.query(
+    'update public.devices set door_id = $1 where id = $2 and property_id = $3',
+    [doorId, deviceId, propertyId]
+  );
 }
 
 async function handlePropertyDataRoute(request, response, url, account) {
@@ -532,6 +592,37 @@ async function handlePropertyDataRoute(request, response, url, account) {
       const body = await readBody(request);
       let result;
 
+      if (itemResource === 'doors') {
+        const client = await pool.connect();
+        try {
+          await client.query('begin');
+          await client.query(
+            'select id from properties where id = $1 for update',
+            [property.id]
+          );
+          result = await client.query(`
+            update doors set name = $1, description = $2
+            where id = $3 and property_id = $4
+            returning id
+          `, [body.name, body.description, id, property.id]);
+          if (!result.rowCount) {
+            throw associationError(404, 'Registro não encontrado nesta propriedade.');
+          }
+          if (Object.prototype.hasOwnProperty.call(body, 'deviceId')) {
+            await setDoorDevice(client, property.id, id, body.deviceId);
+          }
+          await logAction(account.id, 'update_doors', id, 'site', client);
+          await client.query('commit');
+        } catch (error) {
+          await client.query('rollback');
+          throw error;
+        } finally {
+          client.release();
+        }
+        send(response, 200, { ok: true });
+        return true;
+      }
+
       if (itemResource === 'users') {
         result = await pool.query(`
           update users
@@ -562,11 +653,6 @@ async function handlePropertyDataRoute(request, response, url, account) {
             where doors.id = cards.door_id and doors.property_id = $7
           )
         `, [body.identifier, body.userName, body.type, body.status, body.doorId, id, property.id]);
-      } else {
-        result = await pool.query(`
-          update doors set name = $1, description = $2
-          where id = $3 and property_id = $4
-        `, [body.name, body.description, id, property.id]);
       }
 
       if (!result.rowCount) {
@@ -703,11 +789,29 @@ async function handlePropertyDataRoute(request, response, url, account) {
       send(response, 400, { error: 'Informe o nome da fechadura.' });
       return true;
     }
-    const result = await pool.query(`
-      insert into doors (name, description, property_id)
-      values ($1, $2, $3) returning *
-    `, [body.name.trim(), body.description?.trim() || '', property.id]);
-    await logAction(account.id, 'create_door', body.name, 'app');
+    const client = await pool.connect();
+    let result;
+    try {
+      await client.query('begin');
+      await client.query(
+        'select id from properties where id = $1 for update',
+        [property.id]
+      );
+      result = await client.query(`
+        insert into doors (name, description, property_id)
+        values ($1, $2, $3) returning *
+      `, [body.name.trim(), body.description?.trim() || '', property.id]);
+      if (body.deviceId !== undefined && body.deviceId !== null && body.deviceId !== '') {
+        await setDoorDevice(client, property.id, result.rows[0].id, body.deviceId);
+      }
+      await logAction(account.id, 'create_door', body.name, 'app', client);
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally {
+      client.release();
+    }
     send(response, 201, result.rows[0]);
     return true;
   }
@@ -979,6 +1083,50 @@ async function handleApi(request, response, url) {
     );
 
     if (!account) return;
+
+    const doorDeviceMatch = url.pathname.match(/^\/api\/doors\/(\d+)\/device$/);
+    if (doorDeviceMatch && request.method === 'PUT') {
+      const property = await propertyForAccount(
+        account,
+        response,
+        url.searchParams.get('propertyId'),
+        true
+      );
+      if (!property) return;
+
+      const body = await readBody(request);
+      if (!Object.prototype.hasOwnProperty.call(body, 'deviceId')) {
+        return send(response, 400, { error: 'Informe deviceId; use null para desassociar.' });
+      }
+      if (body.deviceId !== null &&
+          !/^\d+$/.test(String(body.deviceId))) {
+        return send(response, 400, { error: 'Selecione um dispositivo válido.' });
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query('begin');
+        await client.query(
+          'select id from properties where id = $1 for update',
+          [property.id]
+        );
+        await setDoorDevice(
+          client,
+          property.id,
+          doorDeviceMatch[1],
+          body.deviceId
+        );
+        await logAction(account.id, 'link_door_device', doorDeviceMatch[1], 'site', client);
+        await client.query('commit');
+      } catch (error) {
+        await client.query('rollback');
+        throw error;
+      } finally {
+        client.release();
+      }
+
+      return send(response, 200, { ok: true });
+    }
 
     if (
       request.method === 'POST' &&
@@ -1575,8 +1723,8 @@ async function handleApi(request, response, url) {
 
     console.error(error.message);
 
-    return send(response, 400, {
-      error: message
+    return send(response, error.status || 400, {
+      error: error.status ? error.message : message
     });
   }
 }

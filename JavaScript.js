@@ -1,11 +1,14 @@
 const storageKey = 'lockcard-dados';
 let currentAccount = null;
 let refreshTimer = null;
+let selectedPropertyId = null;
+let currentDevices = [];
 
 document.addEventListener('DOMContentLoaded', () => {
   configurarAutenticacao();
   configurarNavegacao();
   configurarBuscas();
+  configurarSeletorPropriedade();
   configurarFormularios();
   configurarAcoesDeTabela();
   configurarPortas();
@@ -100,6 +103,8 @@ function configurarConta() {
     try {
       await api('/api/auth/logout', { method: 'POST' });
       currentAccount = null;
+      selectedPropertyId = null;
+      currentDevices = [];
       atualizarNomeUsuario();
       document.getElementById('authScreen').hidden = false;
       document.getElementById('appHeader').hidden = true;
@@ -122,7 +127,7 @@ function configurarConta() {
   atualizarNomeConta();
 }
 
-function showApp(account) {
+async function showApp(account) {
   currentAccount = account;
   const authScreen = document.getElementById('authScreen');
   const appHeader = document.getElementById('appHeader');
@@ -132,8 +137,51 @@ function showApp(account) {
   authScreen.hidden = true;
   appHeader.hidden = false;
   appMain.hidden = false;
-  atualizarAplicacao();
+  await carregarPropriedades();
+  await atualizarAplicacao();
   if (!refreshTimer) refreshTimer = setInterval(atualizarAplicacao, 3000);
+}
+
+function configurarSeletorPropriedade() {
+  const select = document.getElementById('propertySelector');
+  if (!select || select.dataset.configured) return;
+  select.dataset.configured = 'true';
+  select.addEventListener('change', async () => {
+    selectedPropertyId = select.value || null;
+    await atualizarAplicacao();
+  });
+}
+
+async function carregarPropriedades() {
+  const select = document.getElementById('propertySelector');
+  if (!select) return;
+
+  try {
+    const properties = await api('/api/properties');
+    const previousId = selectedPropertyId;
+    select.replaceChildren();
+    properties.forEach(property => {
+      const option = document.createElement('option');
+      option.value = String(property.id);
+      option.textContent = property.name;
+      select.append(option);
+    });
+
+    const selected = properties.find(property => String(property.id) === previousId) || properties[0];
+    selectedPropertyId = selected ? String(selected.id) : null;
+    select.value = selectedPropertyId || '';
+    select.disabled = properties.length === 0;
+    if (!properties.length) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = 'Nenhuma propriedade disponível';
+      select.append(option);
+    }
+  } catch (error) {
+    selectedPropertyId = null;
+    select.disabled = true;
+    console.error('Não foi possível carregar as propriedades:', error);
+  }
 }
 
 function configurarAutenticacao() {
@@ -177,7 +225,16 @@ function configurarAutenticacao() {
 }
 
 function api(url, options = {}) {
-  return fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options })
+  let requestUrl = url;
+  const parsedUrl = new URL(url, window.location.origin);
+  const propertyScoped = /^\/api\/(users|cards|doors|accesses|devices)(\/|$)/.test(parsedUrl.pathname) ||
+    parsedUrl.pathname === '/api/reports/summary';
+  if (selectedPropertyId && propertyScoped) {
+    parsedUrl.searchParams.set('propertyId', selectedPropertyId);
+    requestUrl = `${parsedUrl.pathname}${parsedUrl.search}`;
+  }
+
+  return fetch(requestUrl, { headers: { 'Content-Type': 'application/json' }, ...options })
     .then(response => response.json().then(data => {
       if (!response.ok) throw new Error(data.error || 'Não foi possível concluir a operação.');
       return data;
@@ -186,12 +243,13 @@ function api(url, options = {}) {
 
 async function carregarDados() {
   try {
-    const [users, cards, doors, accesses] = await Promise.all([
-      api('/api/users'), api('/api/cards'), api('/api/doors'), api('/api/accesses')
+    const [users, cards, doors, accesses, devices] = await Promise.all([
+      api('/api/users'), api('/api/cards'), api('/api/doors'), api('/api/accesses'), api('/api/devices')
     ]);
     renderizarUsuarios(users);
     renderizarCartoes(cards);
-    renderizarPortas(doors, cards);
+    currentDevices = devices;
+    renderizarPortas(doors, cards, devices);
     renderizarAcessos(accesses);
   } catch (error) {
     console.error('Não foi possível carregar os dados:', error);
@@ -343,7 +401,7 @@ function renderizarCartoes(cards) {
   document.getElementById('totalCartoes').textContent = cards.length;
 }
 
-function renderizarPortas(doors, cards) {
+function renderizarPortas(doors, cards, devices) {
   document.getElementById('totalPortas').textContent = doors.length;
   const grid = document.querySelector('#portas .row.g-4');
   if (grid) {
@@ -379,6 +437,13 @@ function renderizarPortas(doors, cards) {
       small.className = 'text-muted d-block mb-3';
       small.textContent = linkedCard ? `Cartão: ${linkedCard.identifier}` : 'Nenhum cartão vinculado';
 
+      const linkedDevice = devices.find(device => String(device.door_id) === String(door.id));
+      const deviceStatus = document.createElement('small');
+      deviceStatus.className = 'text-muted d-block mb-3';
+      deviceStatus.textContent = linkedDevice
+        ? `ESP32: ${linkedDevice.name} · ${linkedDevice.status}`
+        : 'Sem dispositivo · Desconectada';
+
       const btnFlex = document.createElement('div');
       btnFlex.className = 'd-flex justify-content-center gap-2';
 
@@ -399,7 +464,7 @@ function renderizarPortas(doors, cards) {
       btnEditar.append(iconPencil, document.createTextNode(' Editar'));
 
       btnFlex.append(btnAbrir, btnEditar);
-      cardBody.append(doorIcon, h4, p, small, btnFlex);
+      cardBody.append(doorIcon, h4, p, small, deviceStatus, btnFlex);
       cardDiv.append(cardBody);
       colDiv.append(cardDiv);
       grid.append(colDiv);
@@ -422,7 +487,35 @@ function renderizarPortas(doors, cards) {
       });
     }
   });
+  preencherSelecaoDispositivos(
+    document.getElementById('portaDispositivo'),
+    devices
+  );
   configurarPortas(document);
+}
+
+function preencherSelecaoDispositivos(select, devices, doorId = null) {
+  if (!select) return;
+  const previousValue = select.value;
+  select.replaceChildren();
+
+  const noDevice = document.createElement('option');
+  noDevice.value = '';
+  noDevice.textContent = 'Sem dispositivo';
+  select.append(noDevice);
+
+  devices.forEach(device => {
+    const option = document.createElement('option');
+    option.value = String(device.id);
+    const assignedElsewhere = device.door_id != null && String(device.door_id) !== String(doorId);
+    option.disabled = assignedElsewhere;
+    option.textContent = `${device.name} · ${device.status}${assignedElsewhere ? ` · vinculado a ${device.door_name || 'outra porta'}` : ''}`;
+    select.append(option);
+  });
+
+  if ([...select.options].some(option => option.value === previousValue)) {
+    select.value = previousValue;
+  }
 }
 
 function renderizarAcessos(accesses) {
@@ -574,9 +667,10 @@ function configurarFormularios() {
     const form = event.currentTarget;
     const nome = form.querySelector('#portaNome').value.trim();
     const descricao = form.querySelector('#portaDescricao').value.trim();
+    const deviceId = form.querySelector('#portaDispositivo').value || null;
     if (!nome || !descricao) return;
     let saved;
-    try { saved = await api('/api/doors', { method: 'POST', body: JSON.stringify({ name: nome, description: descricao }) }); }
+    try { saved = await api('/api/doors', { method: 'POST', body: JSON.stringify({ name: nome, description: descricao, deviceId }) }); }
     catch (error) { alert(error.message); return; }
 
     const porta = document.createElement('div');
@@ -627,6 +721,7 @@ function configurarFormularios() {
     document.querySelector('#portas .row.g-4')?.appendChild(porta);
     configurarPortas(porta);
     fecharModal(form);
+    await carregarDados();
   });
 }
 
@@ -686,7 +781,7 @@ function configurarEdicaoModal() {
       ? { name: form.querySelector('#edicaoNome').value.trim(), email: form.querySelector('#edicaoEmail').value.trim(), phone: form.querySelector('#edicaoTelefone').value.trim(), status }
       : type === 'cards'
         ? { identifier: form.querySelector('#edicaoIdentificador').value.trim(), userName: form.querySelector('#edicaoUsuario').value.trim(), type: cardType, doorId: form.querySelector('#edicaoPorta').value, status }
-        : { name: form.querySelector('#edicaoNome').value.trim(), description: form.querySelector('#edicaoDescricao').value.trim(), status };
+        : { name: form.querySelector('#edicaoNome').value.trim(), description: form.querySelector('#edicaoDescricao').value.trim(), status, deviceId: form.querySelector('#edicaoDispositivo').value || null };
     try {
       await api(`/api/${type}/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
       bootstrap.Modal.getOrCreateInstance(document.getElementById('modalEdicao')).hide();
@@ -700,7 +795,7 @@ function configurarEdicaoModal() {
 function abrirEdicao(type, id, cells) {
   if (!id) return;
   const form = document.getElementById('formEdicao');
-  const groups = ['edicaoNomeGrupo', 'edicaoEmailGrupo', 'edicaoTelefoneGrupo', 'edicaoIdentificadorGrupo', 'edicaoUsuarioGrupo', 'edicaoTipoCartaoGrupo', 'edicaoPortaGrupo', 'edicaoDescricaoGrupo'];
+  const groups = ['edicaoNomeGrupo', 'edicaoEmailGrupo', 'edicaoTelefoneGrupo', 'edicaoIdentificadorGrupo', 'edicaoUsuarioGrupo', 'edicaoTipoCartaoGrupo', 'edicaoPortaGrupo', 'edicaoDescricaoGrupo', 'edicaoDispositivoGrupo'];
   groups.forEach(group => { document.getElementById(group).hidden = true; });
   form.reset();
   form.querySelector('#edicaoId').value = id;
@@ -720,10 +815,13 @@ function abrirEdicao(type, id, cells) {
     form.querySelector('#edicaoPorta').value = [...form.querySelector('#edicaoPorta').options].find(option => option.textContent.trim() === cells[3].textContent.trim())?.value || '';
     form.querySelector('#edicaoStatus').value = cells[5].textContent.trim().toLowerCase();
   } else {
-    ['edicaoNomeGrupo', 'edicaoDescricaoGrupo'].forEach(group => { document.getElementById(group).hidden = false; });
+    ['edicaoNomeGrupo', 'edicaoDescricaoGrupo', 'edicaoDispositivoGrupo'].forEach(group => { document.getElementById(group).hidden = false; });
     form.querySelector('#edicaoNome').value = cells[0].textContent.trim();
     form.querySelector('#edicaoDescricao').value = cells[1].textContent.trim();
     form.querySelector('#edicaoStatus').value = 'fechada';
+    const device = currentDevices.find(item => String(item.door_id) === String(id));
+    preencherSelecaoDispositivos(form.querySelector('#edicaoDispositivo'), currentDevices, id);
+    form.querySelector('#edicaoDispositivo').value = device ? String(device.id) : '';
   }
   bootstrap.Modal.getOrCreateInstance(document.getElementById('modalEdicao')).show();
 }
