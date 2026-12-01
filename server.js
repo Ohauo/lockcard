@@ -11,7 +11,7 @@ const port = Number(process.env.PORT || 3000);
 const root = __dirname;
 
 if (!process.env.DATABASE_URL) {
-  throw new Error('DATABASE_URL nÃ£o foi configurada no arquivo .env.');
+  throw new Error('DATABASE_URL nÃƒÂ£o foi configurada no arquivo .env.');
 }
 
 const pool = new Pool({
@@ -75,7 +75,7 @@ async function initializeDatabase() {
     );
   `);
 
-  // PreparaÃ§Ã£o da autenticaÃ§Ã£o dos dispositivos ESP32.
+  // PreparaÃƒÂ§ÃƒÂ£o da autenticaÃƒÂ§ÃƒÂ£o dos dispositivos ESP32.
   await pool.query(`
     alter table public.devices
     add column if not exists token_hash text
@@ -200,9 +200,9 @@ async function initializeDatabase() {
         'I9:J0:K1:L2'
       )
       or user_name in (
-        'UsuÃ¡rio 1',
-        'UsuÃ¡rio 2',
-        'UsuÃ¡rio 3'
+        'UsuÃƒÂ¡rio 1',
+        'UsuÃƒÂ¡rio 2',
+        'UsuÃƒÂ¡rio 3'
       )
     `);
 
@@ -228,7 +228,7 @@ async function initializeDatabase() {
       where name in (
         'Porta Principal',
         'Academia',
-        'Sala de ReuniÃ£o'
+        'Sala de ReuniÃƒÂ£o'
       )
     `);
 
@@ -281,7 +281,7 @@ function readBody(request) {
       try {
         resolve(body ? JSON.parse(body) : {});
       } catch {
-        reject(new Error('JSON invÃ¡lido'));
+        reject(new Error('JSON invÃƒÂ¡lido'));
       }
     });
 
@@ -342,7 +342,7 @@ async function requireAccount(request, response) {
 
   if (!account) {
     send(response, 401, {
-      error: 'FaÃ§a login para continuar.'
+      error: 'FaÃƒÂ§a login para continuar.'
     });
   }
 
@@ -385,7 +385,7 @@ async function propertyForAccount(
     `, [account.id]);
 
     if (!accessible.rowCount) {
-      send(response, 403, { error: 'Esta conta não possui uma propriedade vinculada.' });
+      send(response, 403, { error: 'Esta conta nÃ£o possui uma propriedade vinculada.' });
       return null;
     }
     if (accessible.rowCount > 1) {
@@ -394,7 +394,7 @@ async function propertyForAccount(
     }
     propertyId = accessible.rows[0].id;
   } else if (!/^\d+$/.test(String(propertyId))) {
-    send(response, 400, { error: 'Selecione uma propriedade válida.' });
+    send(response, 400, { error: 'Selecione uma propriedade vÃ¡lida.' });
     return null;
   }
 
@@ -415,12 +415,12 @@ async function propertyForAccount(
 
   const property = result.rows[0];
   if (!property) {
-    send(response, 404, { error: 'Propriedade não encontrada.' });
+    send(response, 404, { error: 'Propriedade nÃ£o encontrada.' });
     return null;
   }
 
   if (requireAdmin && !['owner', 'admin'].includes(property.role)) {
-    send(response, 403, { error: 'Você não tem permissão para alterar esta propriedade.' });
+    send(response, 403, { error: 'VocÃª nÃ£o tem permissÃ£o para alterar esta propriedade.' });
     return null;
   }
 
@@ -439,10 +439,21 @@ async function setDoorDevice(client, propertyId, doorId, deviceId) {
     [doorId, propertyId]
   );
   if (!door.rowCount) {
-    throw associationError(404, 'Porta não encontrada nesta propriedade.');
+    throw associationError(404, 'Porta nÃ£o encontrada nesta propriedade.');
   }
 
   if (deviceId === null) {
+    await client.query(`
+      update public.remote_commands
+      set status = 'failed',
+          failure_reason = 'device_unlinked'
+      where device_id in (
+        select id
+        from public.devices
+        where property_id = $1 and door_id = $2
+      )
+        and status in ('pending', 'claimed')
+    `, [propertyId, doorId]);
     await client.query(
       'update public.devices set door_id = null where property_id = $1 and door_id = $2',
       [propertyId, doorId]
@@ -451,7 +462,7 @@ async function setDoorDevice(client, propertyId, doorId, deviceId) {
   }
 
   if (!/^\d+$/.test(String(deviceId))) {
-    throw associationError(400, 'Selecione um dispositivo válido.');
+    throw associationError(400, 'Selecione um dispositivo vÃ¡lido.');
   }
 
   const device = await client.query(`
@@ -461,12 +472,12 @@ async function setDoorDevice(client, propertyId, doorId, deviceId) {
     for update
   `, [deviceId, propertyId]);
   if (!device.rowCount) {
-    throw associationError(400, 'O dispositivo não pertence a esta propriedade.');
+    throw associationError(400, 'O dispositivo nÃ£o pertence a esta propriedade.');
   }
 
   if (device.rows[0].door_id !== null &&
       String(device.rows[0].door_id) !== String(doorId)) {
-    throw associationError(409, 'Desassocie o dispositivo da outra porta antes de vinculá-lo.');
+    throw associationError(409, 'Desassocie o dispositivo da outra porta antes de vinculÃ¡-lo.');
   }
 
   const occupied = await client.query(`
@@ -477,8 +488,17 @@ async function setDoorDevice(client, propertyId, doorId, deviceId) {
     for update
   `, [propertyId, doorId, deviceId]);
   if (occupied.rowCount) {
-    throw associationError(409, 'Desassocie o dispositivo atual desta porta antes de vinculá-la a outro.');
+    throw associationError(409, 'Desassocie o dispositivo atual desta porta antes de vinculÃ¡-la a outro.');
   }
+
+  await client.query(`
+    update public.remote_commands
+    set status = 'failed',
+        failure_reason = 'device_reassociated'
+    where device_id = $1
+      and door_id IS DISTINCT FROM $2
+      and status in ('pending', 'claimed')
+  `, [deviceId, doorId]);
 
   await client.query(
     'update public.devices set door_id = $1 where id = $2 and property_id = $3',
@@ -499,7 +519,7 @@ async function handlePropertyDataRoute(request, response, url, account) {
 
   if (collectionMatch?.[1] === 'accesses' && request.method === 'POST') {
     return send(response, 405, {
-      error: 'Registros de acesso são gerados por dispositivos autorizados.'
+      error: 'Registros de acesso sÃ£o gerados por dispositivos autorizados.'
     }), true;
   }
 
@@ -515,7 +535,7 @@ async function handlePropertyDataRoute(request, response, url, account) {
 
   if (isReport) {
     if (request.method !== 'GET') {
-      send(response, 405, { error: 'Método não permitido.' });
+      send(response, 405, { error: 'MÃ©todo nÃ£o permitido.' });
       return true;
     }
 
@@ -606,7 +626,7 @@ async function handlePropertyDataRoute(request, response, url, account) {
             returning id
           `, [body.name, body.description, id, property.id]);
           if (!result.rowCount) {
-            throw associationError(404, 'Registro não encontrado nesta propriedade.');
+            throw associationError(404, 'Registro nÃ£o encontrado nesta propriedade.');
           }
           if (Object.prototype.hasOwnProperty.call(body, 'deviceId')) {
             await setDoorDevice(client, property.id, id, body.deviceId);
@@ -656,7 +676,7 @@ async function handlePropertyDataRoute(request, response, url, account) {
       }
 
       if (!result.rowCount) {
-        send(response, 404, { error: 'Registro não encontrado nesta propriedade.' });
+        send(response, 404, { error: 'Registro nÃ£o encontrado nesta propriedade.' });
         return true;
       }
       await logAction(account.id, `update_${itemResource}`, id);
@@ -684,7 +704,7 @@ async function handlePropertyDataRoute(request, response, url, account) {
       const [sql, values] = deleteQueries[itemResource];
       const result = await pool.query(sql, values);
       if (!result.rowCount) {
-        send(response, 404, { error: 'Registro não encontrado nesta propriedade.' });
+        send(response, 404, { error: 'Registro nÃ£o encontrado nesta propriedade.' });
         return true;
       }
       await logAction(account.id, `delete_${itemResource}`, id);
@@ -692,13 +712,13 @@ async function handlePropertyDataRoute(request, response, url, account) {
       return true;
     }
 
-    send(response, 405, { error: 'Método não permitido.' });
+    send(response, 405, { error: 'MÃ©todo nÃ£o permitido.' });
     return true;
   }
 
   if (resource === 'accesses') {
     if (request.method !== 'GET') {
-      send(response, 405, { error: 'Método não permitido.' });
+      send(response, 405, { error: 'MÃ©todo nÃ£o permitido.' });
       return true;
     }
     const result = await pool.query(`
@@ -774,7 +794,7 @@ async function handlePropertyDataRoute(request, response, url, account) {
         [property.id, body.userName]
       );
       if (!body.identifier?.trim() || !body.userName?.trim() || !door.rowCount || !user.rowCount) {
-        send(response, 400, { error: 'Informe o cartão, usuário e fechadura desta propriedade.' });
+        send(response, 400, { error: 'Informe o cartÃ£o, usuÃ¡rio e fechadura desta propriedade.' });
         return true;
       }
       const result = await pool.query(`
@@ -816,7 +836,7 @@ async function handlePropertyDataRoute(request, response, url, account) {
     return true;
   }
 
-  send(response, 405, { error: 'Método não permitido.' });
+  send(response, 405, { error: 'MÃ©todo nÃ£o permitido.' });
   return true;
 }
 
@@ -824,7 +844,7 @@ async function handleApi(request, response, url) {
   try {
 
     // ==========================================
-    // COMUNICAÃ‡ÃƒO DO ESP32 COM O LOCKCARD
+    // COMUNICAÃƒâ€¡ÃƒÆ’O DO ESP32 COM O LOCKCARD
     // ==========================================
 
     if (
@@ -839,12 +859,12 @@ async function handleApi(request, response, url) {
 
       if (!match) {
         return send(response, 401, {
-          error: 'Credencial do dispositivo ausente ou invÃ¡lida.'
+          error: 'Credencial do dispositivo ausente ou invÃƒÂ¡lida.'
         });
       }
 
-      // O token original nÃ£o fica salvo no banco.
-      // Apenas seu hash SHA-256 Ã© armazenado.
+      // O token original nÃƒÂ£o fica salvo no banco.
+      // Apenas seu hash SHA-256 ÃƒÂ© armazenado.
       const tokenHash = crypto
         .createHash('sha256')
         .update(match[1])
@@ -861,7 +881,7 @@ async function handleApi(request, response, url) {
 
       if (!result.rowCount) {
         return send(response, 401, {
-          error: 'Dispositivo nÃ£o autorizado.'
+          error: 'Dispositivo nÃƒÂ£o autorizado.'
         });
       }
 
@@ -872,7 +892,7 @@ async function handleApi(request, response, url) {
       });
     }
     // ==========================================
-    // AUTENTICAÃ‡ÃƒO DOS USUÃRIOS
+    // AUTENTICAÃƒâ€¡ÃƒÆ’O DOS USUÃƒÂRIOS
     // ==========================================
 
     if (
@@ -901,7 +921,7 @@ async function handleApi(request, response, url) {
       );
       if (existing.rowCount) {
         return send(response, 409, {
-          error: 'Este e-mail jÃ¡ estÃ¡ cadastrado.'
+          error: 'Este e-mail jÃƒÂ¡ estÃƒÂ¡ cadastrado.'
         });
       }
 
@@ -948,7 +968,7 @@ async function handleApi(request, response, url) {
         )
       ) {
         return send(response, 401, {
-          error: 'E-mail ou senha invÃ¡lidos.'
+          error: 'E-mail ou senha invÃƒÂ¡lidos.'
         });
       }
 
@@ -1074,15 +1094,481 @@ async function handleApi(request, response, url) {
       return send(response, 200, {
         authorized,
         action: authorized ? 'unlock' : 'deny',
-        durationMs: authorized ? 3000 : 0
+        durationMs: authorized ? 10000 : 0
       });
     }
+
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/api/devices/commands/next'
+    ) {
+      const authorization = request.headers.authorization || '';
+      const match = /^Bearer ([a-f0-9]{64})$/i.exec(authorization);
+
+      if (!match) {
+        return send(response, 401, {
+          error: 'Credencial do dispositivo ausente ou invalida.'
+        });
+      }
+
+      const tokenHash = crypto
+        .createHash('sha256')
+        .update(match[1])
+        .digest('hex');
+
+      const client = await pool.connect();
+      try {
+        await client.query('begin');
+
+        const deviceResult = await client.query(`
+          update public.devices
+          set status = 'online',
+              last_seen_at = now()
+          where token_hash = $1
+            and status <> 'disabled'
+          returning id, door_id, property_id
+        `, [tokenHash]);
+
+        if (!deviceResult.rowCount) {
+          await client.query('rollback');
+          return send(response, 401, {
+            error: 'Dispositivo nao autorizado.'
+          });
+        }
+
+        const device = deviceResult.rows[0];
+        const doorResult = await client.query(`
+          select id
+          from public.doors
+          where id = $1 and property_id = $2
+        `, [device.door_id, device.property_id]);
+
+        if (!doorResult.rowCount) {
+          await client.query('commit');
+          return send(response, 409, {
+            error: 'Dispositivo sem porta associada valida.'
+          });
+        }
+
+        await client.query(`
+          update public.remote_commands
+          set status = 'expired'
+          where device_id = $1
+            and status = 'pending'
+            and expires_at <= now()
+        `, [device.id]);
+
+        await client.query(`
+          update public.remote_commands
+          set status = 'failed',
+              failure_reason = 'confirmation_timeout'
+          where device_id = $1
+            and status = 'claimed'
+            and claimed_at <= now() - interval '30 seconds'
+        `, [device.id]);
+
+        await client.query(`
+          update public.remote_commands
+          set status = 'failed',
+              failure_reason = 'device_reassociated'
+          where device_id = $1
+            and door_id is distinct from $2
+            and status = 'pending'
+        `, [device.id, device.door_id]);
+
+        const commandResult = await client.query(`
+          with next_command as (
+            select id
+            from public.remote_commands
+            where device_id = $1
+              and door_id = $2
+              and status = 'pending'
+              and expires_at > now()
+            order by created_at asc, id asc
+            limit 1
+            for update skip locked
+          )
+          update public.remote_commands as command
+          set status = 'claimed',
+              claimed_at = now()
+          from next_command
+          where command.id = next_command.id
+          returning command.id, command.door_id, command.duration_ms
+        `, [device.id, device.door_id]);
+
+        await client.query('commit');
+
+        if (!commandResult.rowCount) {
+          return send(response, 200, { command: null });
+        }
+
+        const command = commandResult.rows[0];
+        return send(response, 200, {
+          command: {
+            id: command.id,
+            doorId: command.door_id,
+            durationMs: command.duration_ms
+          }
+        });
+      } catch (error) {
+        await client.query('rollback');
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+
+    const completeCommandMatch = url.pathname.match(
+      /^\/api\/devices\/commands\/([^/]+)\/complete$/
+    );
+    if (completeCommandMatch && request.method === 'POST') {
+      const commandId = completeCommandMatch[1];
+      if (
+        !/^\d+$/.test(commandId) ||
+        BigInt(commandId) > 9223372036854775807n
+      ) {
+        return send(response, 400, {
+          error: 'ID do comando invalido.'
+        });
+      }
+
+      const authorization = request.headers.authorization || '';
+      const match = /^Bearer ([a-f0-9]{64})$/i.exec(authorization);
+      if (!match) {
+        return send(response, 401, {
+          error: 'Credencial do dispositivo ausente ou invalida.'
+        });
+      }
+
+      const tokenHash = crypto
+        .createHash('sha256')
+        .update(match[1])
+        .digest('hex');
+
+      const client = await pool.connect();
+      try {
+        await client.query('begin');
+
+        const deviceResult = await client.query(`
+          select id
+          from public.devices
+          where token_hash = $1
+            and status <> 'disabled'
+          limit 1
+          for update
+        `, [tokenHash]);
+
+        if (!deviceResult.rowCount) {
+          await client.query('rollback');
+          return send(response, 401, {
+            error: 'Dispositivo nao autorizado.'
+          });
+        }
+
+        const device = deviceResult.rows[0];
+        const commandResult = await client.query(`
+          update public.remote_commands as remote_command
+          set status = 'completed',
+              completed_at = now()
+          where remote_command.id = $1
+            and remote_command.device_id = $2
+            and remote_command.status = 'claimed'
+            and remote_command.claimed_at > now() - interval '30 seconds'
+            and exists (
+              select 1
+              from public.devices associated_device
+              join public.doors associated_door
+                on associated_door.id = remote_command.door_id
+               and associated_door.property_id = associated_device.property_id
+              where associated_device.id = $2
+                and associated_device.door_id = remote_command.door_id
+            )
+          returning remote_command.id, remote_command.door_id,
+                    remote_command.requested_by, remote_command.door_name
+        `, [commandId, device.id]);
+
+        if (!commandResult.rowCount) {
+          const commandStateResult = await client.query(`
+               select remote_command.id, remote_command.device_id,
+                 remote_command.door_id,
+                   remote_command.status,
+                   (
+                     remote_command.status = 'pending'
+                     and remote_command.expires_at <= now()
+                   ) as expired,
+                   remote_command.claimed_at <= now() - interval '30 seconds' as confirmation_timed_out,
+                   exists (
+                     select 1
+                     from public.devices associated_device
+                     join public.doors associated_door
+                       on associated_door.id = remote_command.door_id
+                      and associated_door.property_id = associated_device.property_id
+                     where associated_device.id = $2
+                       and associated_device.door_id = remote_command.door_id
+                   ) as device_associated
+            from public.remote_commands as remote_command
+            where remote_command.id = $1
+            for update
+          `, [commandId, device.id]);
+
+          if (!commandStateResult.rowCount) {
+            await client.query('rollback');
+            return send(response, 404, {
+              error: 'Comando nao encontrado.'
+            });
+          }
+
+          const commandState = commandStateResult.rows[0];
+          if (String(commandState.device_id) !== String(device.id)) {
+            await client.query('rollback');
+            return send(response, 404, {
+              error: 'Comando nao encontrado.'
+            });
+          }
+
+          if (commandState.status === 'completed') {
+            if (!commandState.device_associated) {
+              await client.query('rollback');
+              return send(response, 409, {
+                error: 'O ESP32 nao esta mais associado a porta do comando.'
+              });
+            }
+
+            await client.query('commit');
+            return send(response, 200, {
+              command: {
+                id: commandState.id,
+                status: 'completed'
+              }
+            });
+          }
+
+          await client.query('rollback');
+          if (
+            commandState.status === 'expired' ||
+            commandState.expired ||
+            commandState.confirmation_timed_out
+          ) {
+            return send(response, 409, {
+              error: 'O comando expirou e nao pode ser confirmado.'
+            });
+          }
+
+          if (
+            commandState.status === 'completed' ||
+            commandState.status === 'failed'
+          ) {
+            return send(response, 409, {
+              error: 'O comando ja foi processado.'
+            });
+          }
+
+          if (!commandState.device_associated) {
+            return send(response, 409, {
+              error: 'O ESP32 nao esta mais associado a porta do comando.'
+            });
+          }
+
+          return send(response, 409, {
+            error: 'O comando nao esta no estado claimed.'
+          });
+        }
+
+        const command = commandResult.rows[0];
+        const requesterResult = await client.query(
+          'select name from public.accounts where id = $1',
+          [command.requested_by]
+        );
+
+        if (!requesterResult.rowCount) {
+          throw new Error('Requester account for remote command was not found.');
+        }
+
+        await client.query(`
+          insert into public.access_logs
+            (user_name, card, door, type, status, source, door_id)
+          values ($1, $2, $3, $4, $5, $6, $7)
+        `, [
+          requesterResult.rows[0].name,
+          `REMOTE-${command.id}`,
+          command.door_name,
+          'Abertura remota',
+          'Permitido',
+          'esp32',
+          command.door_id
+        ]);
+
+        await logAction(
+          command.requested_by,
+          'complete_remote_command',
+          `Comando ${command.id} concluido para ${command.door_name}`,
+          'esp32',
+          client
+        );
+        await client.query('commit');
+
+        return send(response, 200, {
+          command: {
+            id: command.id,
+            status: 'completed'
+          }
+        });
+      } catch (error) {
+        await client.query('rollback');
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+
     const account = await requireAccount(
       request,
       response
     );
 
     if (!account) return;
+
+    const doorOpenMatch = url.pathname.match(/^\/api\/doors\/([^/]+)\/open$/);
+    if (doorOpenMatch && request.method === 'POST') {
+      const doorId = doorOpenMatch[1];
+      if (!/^\d+$/.test(doorId)) {
+        return send(response, 400, { error: 'ID da porta invalido.' });
+      }
+
+      const property = await propertyForAccount(
+        account,
+        response,
+        url.searchParams.get('propertyId'),
+        true
+      );
+      if (!property) return;
+
+      const client = await pool.connect();
+      try {
+        await client.query('begin');
+
+        const propertyLock = await client.query(
+          'select id from properties where id = $1 for update',
+          [property.id]
+        );
+
+        if (!propertyLock.rowCount) {
+          await client.query('rollback');
+          return send(response, 404, {
+            error: 'Propriedade nao encontrada.'
+          });
+        }
+
+        const doorResult = await client.query(`
+          select id, name
+          from public.doors
+          where id = $1 and property_id = $2
+          for update
+        `, [doorId, property.id]);
+
+        if (!doorResult.rowCount) {
+          await client.query('rollback');
+          return send(response, 404, {
+            error: 'Porta nao encontrada nesta propriedade.'
+          });
+        }
+
+        const deviceResult = await client.query(`
+          select id, name, status,
+                 last_seen_at >= now() - interval '2 minutes' as heartbeat_recent
+          from public.devices
+          where door_id = $1 and property_id = $2
+          for update
+        `, [doorId, property.id]);
+
+        if (deviceResult.rowCount !== 1) {
+          await client.query('rollback');
+          return send(response, 409, {
+            error: deviceResult.rowCount
+              ? 'A porta deve ter exatamente um ESP32 associado.'
+              : 'A porta nao possui um ESP32 associado.'
+          });
+        }
+
+        const device = deviceResult.rows[0];
+        if (device.status === 'disabled') {
+          await client.query('rollback');
+          return send(response, 409, {
+            error: 'O ESP32 associado esta desabilitado.'
+          });
+        }
+
+        if (device.status !== 'online' || !device.heartbeat_recent) {
+          await client.query('rollback');
+          return send(response, 409, {
+            error: 'O ESP32 associado esta offline ou sem heartbeat recente.'
+          });
+        }
+
+        const activeCommand = await client.query(`
+          select id
+          from public.remote_commands
+          where device_id = $1
+            and status in ('pending', 'claimed')
+          limit 1
+          for update
+        `, [device.id]);
+
+        if (activeCommand.rowCount) {
+          await client.query('rollback');
+          return send(response, 409, {
+            error: 'Ja existe um comando ativo para este ESP32.'
+          });
+        }
+
+        const commandResult = await client.query(`
+          insert into public.remote_commands (
+            device_id, door_id, requested_by, device_name, door_name,
+            status, duration_ms, created_at, expires_at
+          )
+          values (
+            $1, $2, $3, $4, $5,
+            'pending', 10000, now(), now() + interval '15 seconds'
+          )
+          returning id, status
+        `, [
+          device.id,
+          doorResult.rows[0].id,
+          account.id,
+          device.name,
+          doorResult.rows[0].name
+        ]);
+
+        await logAction(
+          account.id,
+          'request_door_open',
+          doorResult.rows[0].name,
+          'site',
+          client
+        );
+        await client.query('commit');
+
+        return send(response, 202, {
+          command: {
+            id: commandResult.rows[0].id,
+            status: commandResult.rows[0].status
+          }
+        });
+      } catch (error) {
+        await client.query('rollback');
+        if (
+          error.code === '23505' &&
+          error.constraint === 'remote_commands_one_active_per_device_idx'
+        ) {
+          return send(response, 409, {
+            error: 'Ja existe um comando ativo para este ESP32.'
+          });
+        }
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
 
     const doorDeviceMatch = url.pathname.match(/^\/api\/doors\/(\d+)\/device$/);
     if (doorDeviceMatch && request.method === 'PUT') {
@@ -1100,7 +1586,7 @@ async function handleApi(request, response, url) {
       }
       if (body.deviceId !== null &&
           !/^\d+$/.test(String(body.deviceId))) {
-        return send(response, 400, { error: 'Selecione um dispositivo válido.' });
+        return send(response, 400, { error: 'Selecione um dispositivo vÃ¡lido.' });
       }
 
       const client = await pool.connect();
@@ -1282,7 +1768,7 @@ async function handleApi(request, response, url) {
 
       if (!result.rowCount) {
         return send(response, 404, {
-          error: 'Registro nÃ£o encontrado.'
+          error: 'Registro nÃƒÂ£o encontrado.'
         });
       }
 
@@ -1308,7 +1794,7 @@ async function handleApi(request, response, url) {
 
       if (!result.rowCount) {
         return send(response, 404, {
-          error: 'Registro nÃ£o encontrado.'
+          error: 'Registro nÃƒÂ£o encontrado.'
         });
       }
 
@@ -1322,7 +1808,7 @@ async function handleApi(request, response, url) {
     }
 
     // ==========================================
-    // USUÃRIOS
+    // USUÃƒÂRIOS
     // ==========================================
 
     if (
@@ -1367,7 +1853,7 @@ async function handleApi(request, response, url) {
     }
 
     // ==========================================
-    // CARTÃ•ES RFID
+    // CARTÃƒâ€¢ES RFID
     // ==========================================
 
     if (
@@ -1396,7 +1882,7 @@ async function handleApi(request, response, url) {
 
       if (!body.doorId) {
         return send(response, 400, {
-          error: 'Vincule o cartÃ£o a uma porta antes de salvar.'
+          error: 'Vincule o cartÃƒÂ£o a uma porta antes de salvar.'
         });
       }
 
@@ -1407,7 +1893,7 @@ async function handleApi(request, response, url) {
 
       if (!door.rowCount) {
         return send(response, 400, {
-          error: 'A porta selecionada nÃ£o existe.'
+          error: 'A porta selecionada nÃƒÂ£o existe.'
         });
       }
 
@@ -1504,7 +1990,7 @@ async function handleApi(request, response, url) {
 
         if (!linkedCard.rowCount) {
           return send(response, 403, {
-            error: 'Este cartÃ£o nÃ£o estÃ¡ vinculado a esta porta.'
+            error: 'Este cartÃƒÂ£o nÃƒÂ£o estÃƒÂ¡ vinculado a esta porta.'
           });
         }
       }
@@ -1561,7 +2047,7 @@ async function handleApi(request, response, url) {
 
       if (!body.action) {
         return send(response, 400, {
-          error: 'A aÃ§Ã£o do evento Ã© obrigatÃ³ria.'
+          error: 'A aÃƒÂ§ÃƒÂ£o do evento ÃƒÂ© obrigatÃƒÂ³ria.'
         });
       }
 
@@ -1576,7 +2062,7 @@ async function handleApi(request, response, url) {
     }
 
     // ==========================================
-    // RELATÃ“RIOS
+    // RELATÃƒâ€œRIOS
     // ==========================================
 
     if (
@@ -1712,14 +2198,14 @@ async function handleApi(request, response, url) {
     }
 
     return send(response, 404, {
-      error: 'Rota nÃ£o encontrada.'
+      error: 'Rota nÃƒÂ£o encontrada.'
     });
 
   } catch (error) {
     const message =
       error.code === '23505'
-        ? 'Este registro jÃ¡ existe.'
-        : 'NÃ£o foi possÃ­vel concluir a operaÃ§Ã£o.';
+        ? 'Este registro jÃƒÂ¡ existe.'
+        : 'NÃƒÂ£o foi possÃƒÂ­vel concluir a operaÃƒÂ§ÃƒÂ£o.';
 
     console.error(error.message);
 
@@ -1730,7 +2216,7 @@ async function handleApi(request, response, url) {
 }
 
 // ==========================================
-// ARQUIVOS ESTÃTICOS DO SITE
+// ARQUIVOS ESTÃƒÂTICOS DO SITE
 // ==========================================
 
 function serveStatic(request, response, url) {
@@ -1760,7 +2246,7 @@ function serveStatic(request, response, url) {
 
   const segments = requested.split('/');
 
-  // Impede a exposiÃ§Ã£o de arquivos internos.
+  // Impede a exposiÃƒÂ§ÃƒÂ£o de arquivos internos.
   if (
     segments.some(segment => segment.startsWith('.')) ||
     path.basename(requested).toLowerCase() === 'server.js' ||
@@ -1769,7 +2255,7 @@ function serveStatic(request, response, url) {
     )
   ) {
     return send(response, 404, {
-      error: 'Arquivo nÃ£o encontrado.'
+      error: 'Arquivo nÃƒÂ£o encontrado.'
     });
   }
 
@@ -1779,7 +2265,7 @@ function serveStatic(request, response, url) {
     fs.statSync(filePath).isDirectory()
   ) {
     return send(response, 404, {
-      error: 'Arquivo nÃ£o encontrado.'
+      error: 'Arquivo nÃƒÂ£o encontrado.'
     });
   }
 
@@ -1799,7 +2285,7 @@ function serveStatic(request, response, url) {
 }
 
 // ==========================================
-// INICIALIZAÃ‡ÃƒO DO SERVIDOR
+// INICIALIZAÃƒâ€¡ÃƒÆ’O DO SERVIDOR
 // ==========================================
 
 initializeDatabase()
@@ -1819,18 +2305,18 @@ initializeDatabase()
       }
 
       send(response, 405, {
-        error: 'MÃ©todo nÃ£o permitido.'
+        error: 'MÃƒÂ©todo nÃƒÂ£o permitido.'
       });
 
     }).listen(port, () => {
       console.log(
-        `LockCard disponÃ­vel em http://localhost:${port}`
+        `LockCard disponÃƒÂ­vel em http://localhost:${port}`
       );
     });
   })
   .catch(error => {
     console.error(
-      'NÃ£o foi possÃ­vel conectar ao Supabase:',
+      'NÃƒÂ£o foi possÃƒÂ­vel conectar ao Supabase:',
       error.message
     );
 
