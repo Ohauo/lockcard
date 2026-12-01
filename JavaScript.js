@@ -828,13 +828,52 @@ function abrirEdicao(type, id, cells) {
 
 function configurarPortas(root = document) {
   root.querySelectorAll('.btn-abrir-porta').forEach(button => {
-    button.disabled = true;
-    button.classList.remove('btn-success', 'btn-danger');
-    button.classList.add('btn-secondary');
-    button.title = 'Abertura remota ainda não está habilitada';
+    const doorId = button.closest('.col-md-4')?.dataset.id;
+    const linkedDevices = currentDevices.filter(
+      device => String(device.door_id) === String(doorId)
+    );
+    const canOpen = linkedDevices.length === 1 &&
+      linkedDevices[0].status === 'online';
+
+    button.disabled = !canOpen;
+    button.classList.toggle('btn-success', canOpen);
+    button.classList.toggle('btn-secondary', !canOpen);
+    button.classList.remove('btn-danger');
+    button.title = canOpen
+      ? 'Solicitar abertura remota'
+      : 'Disponível quando houver exatamente um ESP32 online';
     const icon = document.createElement('i');
-    icon.className = 'bi bi-lock';
-    button.replaceChildren(icon, document.createTextNode(' Indisponível'));
+    icon.className = canOpen ? 'bi bi-unlock' : 'bi bi-lock';
+    button.replaceChildren(
+      icon,
+      document.createTextNode(canOpen ? ' Abrir' : ' Indisponível')
+    );
+
+    if (!button.dataset.aberturaConfigurada) {
+      button.dataset.aberturaConfigurada = 'true';
+      button.addEventListener('click', async () => {
+        const currentDoorId = button.closest('.col-md-4')?.dataset.id;
+        if (!currentDoorId || button.disabled) return;
+
+        button.disabled = true;
+        button.title = 'Enviando solicitação...';
+        try {
+          await api(`/api/doors/${currentDoorId}/open`, { method: 'POST' });
+          alert('Solicitação de abertura enviada ao ESP32.');
+        } catch (error) {
+          alert(error.message);
+        } finally {
+          const currentLinkedDevices = currentDevices.filter(
+            device => String(device.door_id) === String(currentDoorId)
+          );
+          button.disabled = currentLinkedDevices.length !== 1 ||
+            currentLinkedDevices[0].status !== 'online';
+          button.title = button.disabled
+            ? 'Disponível quando houver exatamente um ESP32 online'
+            : 'Solicitar abertura remota';
+        }
+      });
+    }
   });
   root.querySelectorAll('#portas .btn-outline-primary-lockcard').forEach(button => {
     if (button.dataset.edicaoConfigurada) return;
